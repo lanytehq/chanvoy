@@ -12,7 +12,11 @@ cleanup() {
 }
 trap cleanup EXIT
 export GNUPGHOME="$scratch/gpg"
-export CHANVOY_DECERNOR_BIN="${CHANVOY_DECERNOR_BIN:-$(command -v decernor)}"
+export CHANVOY_DECERNOR_BIN="${CHANVOY_DECERNOR_BIN:-$(command -v decernor || true)}"
+[[ -n "$CHANVOY_DECERNOR_BIN" && -x "$CHANVOY_DECERNOR_BIN" && -f "$CHANVOY_DECERNOR_BIN" ]] || {
+	echo 'error: pinned-tag test requires decernor on PATH or an executable CHANVOY_DECERNOR_BIN' >&2
+	exit 1
+}
 unset CHANVOY_PGP_KEY_ID CHANVOY_GPG_SIGNING_FINGERPRINT
 mkdir -m 700 "$GNUPGHOME"
 gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
@@ -72,6 +76,10 @@ commit_and_expect_fail() {
 retag "$subkey!"
 verify >/dev/null
 CHANVOY_PGP_KEY_ID="$subkey!" verify >/dev/null
+for selector in "$subkey" "$primary!" "${subkey:1}!" "$subkey!!" "$subkey\041"; do
+	expect_fail env CHANVOY_PGP_KEY_ID="$selector" bash "$fixture/scripts/verify-pinned-tag.sh"
+	grep -q 'signing subkey selector differs from pin' "$scratch/output"
+done
 CHANVOY_GPG_SIGNING_FINGERPRINT="$primary" verify --published >/dev/null
 expect_fail verify --published
 expect_fail env CHANVOY_GPG_SIGNING_FINGERPRINT="$(printf '%040d' 0)" \

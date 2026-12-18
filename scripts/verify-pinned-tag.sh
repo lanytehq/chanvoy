@@ -61,13 +61,16 @@ GNUPGHOME="$keyring/home" git -c gpg.program=gpg verify-tag --raw "$object" >"$k
 	awk '$1=="[GNUPG:]" {print "signature status:", $2}' "$keyring/status" >&2
 	die 'tag signature invalid under pin'
 }
-awk -v primary="$primary" -v permitted="$permitted" -v selector="${CHANVOY_PGP_KEY_ID:-}" '
+# Bash already validated the pinned subkey as 40 uppercase hex digits.
+# Compare the literal selector here so awk needs neither interval regexes
+# nor escape processing of an operator-provided value.
+[[ -z "${CHANVOY_PGP_KEY_ID:-}" || "$CHANVOY_PGP_KEY_ID" == "$permitted!" ]] || die 'signing subkey selector differs from pin'
+awk -v primary="$primary" -v permitted="$permitted" '
   $1=="[GNUPG:]" && $2=="VALIDSIG" {valid++; subkey=$3; signer_primary=$NF}
   $1=="[GNUPG:]" && $2=="GOODSIG" {good++}
   $1=="[GNUPG:]" && $2 ~ /^(EXPKEYSIG|EXPSIG|REVKEYSIG|KEYREVOKED|BADSIG|ERRSIG)$/ {bad++}
   END {
-    if (bad || good!=1 || valid!=1 || signer_primary!=primary || subkey==primary || subkey!=permitted) exit 1
-    if (selector!="" && (selector !~ /^[0-9A-F]{40}!$/ || subkey "!" != selector)) exit 1
+    if (bad || good!=1 || valid!=1 || ("x" signer_primary)!=("x" primary) || ("x" subkey)==("x" primary) || ("x" subkey)!=("x" permitted)) exit 1
   }
 ' "$keyring/status" || die 'signing subkey, expiry or revocation check failed'
 echo '[ok] signed tag verified against the public pin committed in the tagged commit'
