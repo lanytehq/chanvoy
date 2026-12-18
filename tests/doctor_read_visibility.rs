@@ -12,6 +12,7 @@ use common::{
     read_attention_state_bytes, run_chanvoy, spawn_daemon, stop_daemon_cleanly,
     wait_for_ws_failure, TestEnv,
 };
+use time::{macros::format_description, OffsetDateTime};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -401,8 +402,12 @@ fn http_date_now_offset_secs(offset_secs: i64) -> String {
         .unwrap()
         .as_secs() as i64;
     let ts = now + offset_secs;
-    let dt = chrono::DateTime::from_timestamp(ts, 0).expect("timestamp");
-    dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    OffsetDateTime::from_unix_timestamp(ts)
+        .expect("timestamp")
+        .format(format_description!(
+            "[weekday repr:short], [day padding:zero] [month repr:short] [year] [hour]:[minute]:[second] GMT"
+        ))
+        .expect("format HTTP date")
 }
 
 /// A later generation probe must be part of the final diagnostic evidence.

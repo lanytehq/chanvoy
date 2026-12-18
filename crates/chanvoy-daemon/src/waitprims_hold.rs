@@ -22,6 +22,7 @@ use chanvoy_core::{
     WAIT_FOLLOW_V2_EVENT_METHOD,
 };
 use sha2::{Digest, Sha256};
+use time::{macros::format_description, OffsetDateTime};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use waitprims_async::{
@@ -1101,18 +1102,23 @@ pub(crate) fn channel_subject(channel_id: &str) -> IdToken {
 
 /// Provider occurrence time from Mattermost `create_at` (unix ms).
 pub(crate) fn timestamp_from_create_at(create_at: i64) -> Timestamp {
-    let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(create_at) else {
-        return timestamp_now();
-    };
-    Timestamp::parse(&dt.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string())
-        .unwrap_or_else(|_| timestamp_now())
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(create_at) * 1_000_000)
+        .ok()
+        .and_then(wait_timestamp)
+        .unwrap_or_else(timestamp_now)
+}
+
+fn wait_timestamp(dt: OffsetDateTime) -> Option<Timestamp> {
+    let raw = dt
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
+        ))
+        .ok()?;
+    Timestamp::parse(&raw).ok()
 }
 
 pub(crate) fn timestamp_now() -> Timestamp {
-    let raw = chrono::Utc::now()
-        .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-        .to_string();
-    Timestamp::parse(&raw).unwrap_or_else(|_| {
+    wait_timestamp(OffsetDateTime::now_utc()).unwrap_or_else(|| {
         Timestamp::parse("1970-01-01T00:00:00Z").expect("epoch is a valid RFC3339 timestamp")
     })
 }
@@ -2066,6 +2072,17 @@ mod tests {
     use crate::wait_owner::WaitOwnerRegistry;
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn provider_timestamp_preserves_six_fractional_digits() {
+        for (ms, expected) in [
+            (0, "1970-01-01T00:00:00.000000Z"),
+            (10, "1970-01-01T00:00:00.010000Z"),
+            (-1, "1969-12-31T23:59:59.999000Z"),
+        ] {
+            assert_eq!(timestamp_from_create_at(ms).as_str(), expected);
+        }
+    }
 
     fn msg(id: &str, user: &str, body: &str) -> Message {
         Message {

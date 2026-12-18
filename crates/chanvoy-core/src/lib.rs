@@ -105,6 +105,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use time::{macros::format_description, OffsetDateTime};
 use tokio::sync::{broadcast, Mutex};
 use tokio::time::{sleep, MissedTickBehavior};
 use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
@@ -4385,9 +4386,11 @@ impl MattermostClient {
             // supported by this MM operator). Compute the date by
             // subtracting `secs` from now and formatting in UTC.
             let cutoff_millis = seconds_ago_millis(secs);
-            let date = chrono::DateTime::from_timestamp_millis(cutoff_millis)
-                .map(|dt| dt.format("%Y-%m-%d").to_string())
-                .unwrap_or_else(|| "1970-01-01".to_string());
+            let date =
+                OffsetDateTime::from_unix_timestamp_nanos(i128::from(cutoff_millis) * 1_000_000)
+                    .ok()
+                    .and_then(|dt| dt.format(format_description!("[year]-[month]-[day]")).ok())
+                    .unwrap_or_else(|| "1970-01-01".to_string());
             terms.push_str(&format!(" after:{date}"));
         }
 

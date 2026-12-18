@@ -18,6 +18,7 @@ use chanvoy_core::{
 use ipcprims::frame::Frame;
 use ipcprims::peer::{async_connect_with_config, HandshakeConfig, PeerConfig};
 use serde::{Deserialize, Serialize};
+use time::{macros::format_description, OffsetDateTime};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -459,10 +460,18 @@ fn event_matches_ipc_filter(event: &DaemonEvent, filter: &IpcSubscriptionFilter)
 }
 
 fn format_rfc3339(millis: i64) -> String {
-    let secs = millis / 1000;
-    let subsec_millis = (millis % 1000) as u32;
-    chrono::DateTime::from_timestamp(secs, subsec_millis * 1_000_000)
-        .map(|dt| dt.to_rfc3339())
+    let description = if millis.rem_euclid(1_000) == 0 {
+        format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second][offset_hour sign:mandatory]:[offset_minute]"
+        )
+    } else {
+        format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3][offset_hour sign:mandatory]:[offset_minute]"
+        )
+    };
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+        .ok()
+        .and_then(|dt| dt.format(description).ok())
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
 }
 
@@ -1144,6 +1153,15 @@ async fn emit_audit<T: RequestTransport>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rfc3339_formatter_preserves_utc_wire_shape() {
+        assert_eq!(format_rfc3339(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(format_rfc3339(1), "1970-01-01T00:00:00.001+00:00");
+        assert_eq!(format_rfc3339(123), "1970-01-01T00:00:00.123+00:00");
+        assert_eq!(format_rfc3339(-1), "1969-12-31T23:59:59.999+00:00");
+    }
+
     struct RefuseRequests;
     impl RequestAdmission for RefuseRequests {
         fn reserve_request(

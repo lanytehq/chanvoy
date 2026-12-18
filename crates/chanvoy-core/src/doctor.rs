@@ -5,6 +5,7 @@
 //! types sit on [`crate::MattermostClient`].
 
 use serde::{Deserialize, Serialize};
+use time::{format_description::well_known::Rfc2822, macros::format_description, OffsetDateTime};
 
 /// Bound (ms) inside which |mid − server| − RTT/2 is treated as healthy noise.
 pub const CLOCK_HEALTHY_BOUND_MS: i64 = 5_000;
@@ -98,10 +99,17 @@ pub fn parse_http_date_ms(value: &str) -> Option<i64> {
     if trimmed.is_empty() {
         return None;
     }
-    // HTTP-date is a subset of RFC 2822; chrono accepts it.
-    chrono::DateTime::parse_from_rfc2822(trimmed)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
+    let dt = OffsetDateTime::parse(trimmed, &Rfc2822).ok()?;
+    // The RFC 2822 parser consumes but does not validate the weekday.
+    if let Some((weekday, _)) = trimmed.split_once(',') {
+        let expected = dt
+            .format(format_description!("[weekday repr:short]"))
+            .ok()?;
+        if !weekday.trim().eq_ignore_ascii_case(&expected) {
+            return None;
+        }
+    }
+    dt.unix_timestamp().checked_mul(1_000)
 }
 
 /// Classify local mid-time vs a server observation.
@@ -678,10 +686,9 @@ mod tests {
 
     #[test]
     fn parse_http_date_rfc1123() {
-        // Standard GMT form used by most servers. Day-of-week must match
-        // the calendar date (chrono rejects Impossible weekday mismatches).
         let ms = parse_http_date_ms("Tue, 11 Aug 2026 12:00:00 GMT").expect("parse");
         assert!(ms > 0);
+        assert!(parse_http_date_ms("Mon, 11 Aug 2026 12:00:00 GMT").is_none());
     }
 
     #[test]

@@ -85,3 +85,39 @@ cooling:
   # legitimately-young deps; release-prep runs --fail-on=high so
   # cooling is informational unless severity escalates.
   severity: medium
+  # Git dependencies have no registry publication age. Recheck the locked
+  # revision on every pin change. These names expire together on Jan 1 UTC.
+  exceptions:
+    - pattern: ipcprims
+      reason: "Reviewed Git pin 3leaps/ipcprims v0.2.0 (cee0318bcc75), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: ipcprims-frame
+      reason: "Reviewed Git pin 3leaps/ipcprims v0.2.0 (cee0318bcc75), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: ipcprims-peer
+      reason: "Reviewed Git pin 3leaps/ipcprims v0.2.0 (cee0318bcc75), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: ipcprims-transport
+      reason: "Reviewed Git pin 3leaps/ipcprims v0.2.0 (cee0318bcc75), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: sysprims-catalog
+      reason: "Reviewed Git pin 3leaps/sysprims v0.7.0 (b0a47a906a99), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: sysprims-core
+      reason: "Reviewed Git pin 3leaps/sysprims v0.7.0 (b0a47a906a99), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: sysprims-evidence
+      reason: "Reviewed Git pin 3leaps/sysprims v0.7.0 (b0a47a906a99), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: sysprims-proc
+      reason: "Reviewed Git pin 3leaps/sysprims v0.7.0 (b0a47a906a99), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: sysprims-signal
+      reason: "Reviewed Git pin 3leaps/sysprims v0.7.0 (b0a47a906a99), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: waitprims-async
+      reason: "Reviewed Git pin 3leaps/waitprims v0.2.3 (65b597fdcdb8), registry age unavailable"
+      until: "2027-01-01"
+    - pattern: waitprims-core
+      reason: "Reviewed Git pin 3leaps/waitprims v0.2.3 (65b597fdcdb8), registry age unavailable"
+      until: "2027-01-01"

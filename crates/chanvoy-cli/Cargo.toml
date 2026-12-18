@@ -17,7 +17,7 @@ publish.workspace = true
 chanvoy-core = { path = "../chanvoy-core" }
 chanvoy-daemon = { path = "../chanvoy-daemon" }
 chanvoy-mcp = { path = "../chanvoy-mcp" }
-chrono = { workspace = true }
+time = { workspace = true }
 clap = { workspace = true }
 dirs = { workspace = true }
 # libc: PER-008D detachment uses libc::setsid in pre_exec on the
