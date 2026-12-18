@@ -637,3 +637,70 @@ async fn old_daemon_status_timeout_preserves_responsive_local_owner() {
     owned.kill().await.unwrap();
     owned.wait().await.unwrap();
 }
+
+#[tokio::test]
+async fn orphan_recovery_requires_literal_profile_and_refuses_pid_records() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new("orphan-pid").await;
+    env.write_default_profile("agent-test", "org-lanytehq");
+    let path = env.socket_path();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = env
+        .chanvoy_command()
+        .env("CHANVOY_PROFILE", &env.profile_name)
+        .args(["daemon", "recover-orphan"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("requires --profile"));
+    let pid = path.with_extension("pid");
+    std::fs::write(&pid, "invalid").unwrap();
+    let out = run_chanvoy(&env, &["daemon", "recover-orphan"]).await;
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("PID record present"),
+        "{out:?}"
+    );
+    assert!(path.exists());
+    assert_eq!(std::fs::read_to_string(&pid).unwrap(), "invalid");
+}
+
+// Creates native lifecycle locks in the account home. Run explicitly on a
+// qualified native host with no concurrent operations on the fixture profile.
+#[tokio::test]
+#[ignore = "native account, process inventory and kernel socket table required"]
+async fn native_orphan_recovery_quarantines_only_after_listener_and_lease_release() {
+    use chanvoy_core::runtime::{Namespace, PathBytes, RuntimeAuthority};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::net::UnixListener;
+    let env = TestEnv::new("orphan-native").await;
+    env.write_default_profile("agent-test", "org-lanytehq");
+    let socket = env.socket_path();
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let inode = std::fs::symlink_metadata(&socket).unwrap().ino();
+    let authority = RuntimeAuthority::initialize().unwrap();
+    let config = PathBytes::from_path(&env.chanvoy_config_dir().canonicalize().unwrap()).unwrap();
+    let ns = Namespace::derive(authority.uid(), &config, &env.profile_name).unwrap();
+    let args = ["--json", "daemon", "recover-orphan"];
+    let live = run_chanvoy(&env, &args).await;
+    assert!(!live.status.success() && socket.exists(), "{live:?}");
+    drop(listener);
+    let operation = authority.try_operation(&ns).unwrap();
+    let busy = run_chanvoy(&env, &args).await;
+    assert!(!busy.status.success() && socket.exists(), "{busy:?}");
+    let lease = authority.try_lifetime(&operation).unwrap();
+    drop(operation);
+    let leased = run_chanvoy(&env, &args).await;
+    assert!(!leased.status.success() && socket.exists(), "{leased:?}");
+    drop(lease);
+    let out = run_chanvoy(&env, &args).await;
+    assert!(out.status.success(), "{out:?}");
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let moved = std::path::Path::new(value["quarantined_socket"].as_str().unwrap());
+    assert_eq!(std::fs::symlink_metadata(moved).unwrap().ino(), inode);
+    assert!(!socket.exists());
+    let _replacement = UnixListener::bind(&socket).unwrap();
+}

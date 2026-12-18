@@ -229,6 +229,10 @@ use this path, so a live daemon whose pid file was removed by OS temp cleanup
 is stopped normally; errors name the PID as `(socket peer)`. A socket with no
 live listener and no readable pid file is still retained.
 
+If the predecessor has exited and a legacy socket remains without a PID
+file, see [Recover an orphaned legacy socket](guides/runtime-recovery.md#recover-an-orphaned-legacy-socket).
+Only the explicit recovery command can quarantine that socket.
+
 The shutdown request is sent on the same connection whose kernel peer was
 checked, so a listener that takes the socket path afterwards never receives
 it. A daemon that survives the shutdown grace window is force signalled after

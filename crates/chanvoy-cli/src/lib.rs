@@ -348,6 +348,9 @@ enum DaemonCommand {
     Serve(ManagedServeArgs),
     /// Stop the daemon for a profile. Requires an explicit profile.
     Stop,
+    /// Quarantine a listenerless legacy socket with no PID or managed record.
+    /// Requires a literal --profile. Never signals a process or starts a daemon.
+    RecoverOrphan,
     /// Restart the daemon for a profile.
     ///
     /// Retires any running owned daemon for the profile, confirms whole-process
@@ -1307,9 +1310,19 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
     // identity-sourced agent session. `daemon serve` needs no widening: it is
     // only ever reached with an explicit `--profile`, either from an operator
     // debugging in the foreground or from `spawn_durable_daemon`.
+    if matches!(
+        &cli.command,
+        CommandSet::Daemon(DaemonCommand::RecoverOrphan)
+    ) && cli.profile.is_none()
+    {
+        return Err(CliError::Bootstrap(
+            "daemon recover-orphan requires --profile <name>".into(),
+        ));
+    }
     let policy = match &cli.command {
         CommandSet::Daemon(
             DaemonCommand::Stop
+            | DaemonCommand::RecoverOrphan
             | DaemonCommand::Start
             | DaemonCommand::Restart
             | DaemonCommand::Ownable,
@@ -3510,6 +3523,23 @@ async fn handle_daemon(profile: &str, json: bool, command: DaemonCommand) -> Res
                     health.socket_path.display()
                 ),
             )
+        }
+        DaemonCommand::RecoverOrphan => {
+            let path = chanvoy_core::runtime::quarantine_orphan(profile)
+                .await
+                .map_err(DaemonError::from)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"profile":profile,"quarantined_socket":path})
+                );
+            } else {
+                println!(
+                    "quarantined orphan socket for profile {profile} at {}",
+                    path.display()
+                );
+            }
+            Ok(())
         }
         DaemonCommand::Stop => {
             stop_daemon_if_present(profile).await?;

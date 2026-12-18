@@ -16,6 +16,7 @@ mod locality;
 mod native_arguments;
 mod native_inventory;
 mod native_process;
+mod orphan;
 mod peer;
 mod publisher;
 mod record;
@@ -31,6 +32,7 @@ pub use identity::{Namespace, NativeAccount, PathBytes};
 pub use launch_marker::RuntimeLaunchMarker;
 pub use listener_table::{observe_listener_table, ListenerTableObservation};
 pub use native_inventory::{NativeCandidate, NativeCandidateKind, NativeInventory};
+pub use orphan::quarantine_orphan;
 pub use peer::native_peer_pid;
 pub use publisher::{PublicationView, RecordPublisher};
 pub use record::{
