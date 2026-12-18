@@ -3330,16 +3330,21 @@ mod tests {
     }
     #[tokio::test]
     async fn managed_exit_watch_observes_owned_child_without_signal() {
-        use std::io::Write as _;
+        use std::io::{Read as _, Write as _};
         let mut child = std::process::Command::new("/bin/sh")
-            .args(["-c", "read -r line"])
+            .args(["-c", "printf R && read -r line"])
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
+        // macOS /bin/sh can exec another image during startup. Observe the
+        // child only after the final shell is running its builtins.
+        let mut ready = [0];
+        child.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(ready, *b"R");
         let captured = chanvoy_core::runtime::RuntimeProcess::observe(
             chanvoy_core::runtime::ProcessId::new(child.id()).unwrap(),
         )

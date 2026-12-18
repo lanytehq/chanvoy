@@ -6678,10 +6678,7 @@ fn is_auth_error(text: &str) -> bool {
         .and_then(|d| d.get("status"))
         .and_then(|s| s.as_str())
         .unwrap_or("");
-    if status == "FAIL" || status == "INVALID_TOKEN" {
-        return true;
-    }
-    false
+    matches!(status, "FAIL" | "INVALID_TOKEN")
 }
 
 pub fn rpc_request(method: impl Into<String>, params: Value) -> JsonRpcRequest {
