@@ -313,29 +313,11 @@ async fn run_inbox_armed(
     }
 
     crate::wait::refuse_current_ws_failure(state, "inbox").await?;
-    if current_reconnects(state).await > reconnects {
-        reconnects = current_reconnects(state).await;
-        recatalog(state, dms, req.deadline).await?;
-        let backfill = collect_backfill(state, dms, &mut observer, predicate, req.deadline).await?;
-        for (entry, message) in backfill {
-            match deliver(
-                state,
-                session,
-                stream,
-                coalesce,
-                cursor,
-                proven,
-                &entry,
-                message,
-                WaitFollowMode::Backlog,
-            )
-            .await?
-            {
-                Some(outcome) if stream.is_none() => return Ok(outcome),
-                _ => {}
-            }
-        }
-    }
+    // A disconnect advances the counter before the socket reconnects. Its
+    // early history scan cannot cover DMs sent during the rest of the gap.
+    let mut refresh_after_auth = false;
+    let observation = watch_observation(state, std::time::Duration::from_secs(30));
+    tokio::pin!(observation);
 
     loop {
         if Instant::now() >= req.deadline {
@@ -348,11 +330,33 @@ async fn run_inbox_armed(
             return canceled_outcome(session, stream, coalesce, cursor, proven).await;
         }
         let now_reconnects = current_reconnects(state).await;
-        if now_reconnects > reconnects {
+        if refresh_after_auth || now_reconnects > reconnects {
+            refresh_after_auth = false;
             reconnects = now_reconnects;
-            recatalog(state, dms, req.deadline).await?;
-            let backfill =
-                collect_backfill(state, dms, &mut observer, predicate, req.deadline).await?;
+            // Provider retries can span the entire wait. Keep local
+            // observation failure and replacement visible during that work.
+            let backfill = {
+                let recovery = async {
+                    recatalog(state, dms, req.deadline).await?;
+                    collect_backfill(state, dms, &mut observer, predicate, req.deadline).await
+                };
+                tokio::pin!(recovery);
+                loop {
+                    tokio::select! {
+                        failure = &mut observation => return Err(failure),
+                        _ = session.cancel.cancelled() => {
+                            return replaced_outcome(session, stream, coalesce, cursor, proven).await;
+                        }
+                        _ = client_gone.cancelled() => {
+                            return canceled_outcome(session, stream, coalesce, cursor, proven).await;
+                        }
+                        _ = sleep_until_opt(coalesce.as_ref().and_then(CoalesceBuffer::deadline)) => {
+                            flush_pending_inbox(stream, session, coalesce, cursor, proven).await?;
+                        }
+                        result = &mut recovery => break result?,
+                    }
+                }
+            };
             for (entry, message) in backfill {
                 match deliver(
                     state,
@@ -375,6 +379,7 @@ async fn run_inbox_armed(
 
         let coalesce_deadline = coalesce.as_ref().and_then(CoalesceBuffer::deadline);
         tokio::select! {
+            failure = &mut observation => return Err(failure),
             _ = session.cancel.cancelled() => {
                 return replaced_outcome(session, stream, coalesce, cursor, proven).await;
             }
@@ -394,6 +399,10 @@ async fn run_inbox_armed(
             recv = timeout_at(req.deadline, rx.recv()) => {
                 match recv {
                     Ok(Ok(event)) => {
+                        if let DaemonEventPayloadInner::ConnectionStateChanged(change) = &event.payload {
+                            refresh_after_auth = change.state == chanvoy_core::WsConnectionState::Healthy;
+                            continue;
+                        }
                         if let Some(outcome) = handle_event(
                             state,
                             session,
@@ -436,6 +445,27 @@ async fn run_inbox_armed(
     }
 }
 
+// Inspect local admission only. Two failed samples allow brief reconnects
+// to settle without polling the provider or declaring a clean timeout.
+async fn watch_observation(state: &AppState, interval: std::time::Duration) -> CoreError {
+    let mut failed = false;
+    loop {
+        tokio::time::sleep(interval).await;
+        match crate::wait::refuse_current_ws_failure(state, "inbox").await {
+            Ok(()) => failed = false,
+            Err(error) if failed => return error,
+            Err(_) => failed = true,
+        }
+    }
+}
+
+fn lookup_timeout() -> CoreError {
+    CoreError::WaitProviderDegraded {
+        channel: "inbox".into(),
+        message: "inbox provider lookup exceeded the wait deadline".into(),
+    }
+}
+
 async fn provider_list(
     state: &AppState,
     deadline: Instant,
@@ -453,9 +483,7 @@ async fn resolve_catalog(
 ) -> Result<BTreeMap<String, CataloguedDm>, CoreError> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Err(cursor_uncertain(
-            "inbox catalog peer lookup exceeded the wait deadline",
-        ));
+        return Err(lookup_timeout());
     }
     let work = async {
         let mut dms = BTreeMap::new();
@@ -476,7 +504,7 @@ async fn resolve_catalog(
     };
     tokio::time::timeout(remaining, work)
         .await
-        .map_err(|_| cursor_uncertain("inbox catalog peer lookup exceeded the wait deadline"))?
+        .map_err(|_| lookup_timeout())?
 }
 
 async fn prove_inbox_cursor(
@@ -732,24 +760,24 @@ async fn handle_event(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(cursor_uncertain("new DM lookup exceeded the wait deadline"));
+            return Err(lookup_timeout());
         }
         let looked_up = tokio::time::timeout(
             remaining,
             state.client.get_direct_channel(&payload.channel_id),
         )
         .await
-        .map_err(|_| cursor_uncertain("new DM lookup exceeded the wait deadline"))??;
+        .map_err(|_| lookup_timeout())??;
         let peer_id = peer_user_id_from_dm_name(&looked_up.name, &state.my_user_id)
             .ok_or_else(|| cursor_uncertain("new DM lookup failed"))?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(cursor_uncertain("new DM lookup exceeded the wait deadline"));
+            return Err(lookup_timeout());
         }
         let peer_username =
             tokio::time::timeout(remaining, state.client.required_username(peer_id))
                 .await
-                .map_err(|_| cursor_uncertain("new DM lookup exceeded the wait deadline"))??;
+                .map_err(|_| lookup_timeout())??;
         let entry = CataloguedDm {
             id: looked_up.id,
             name: looked_up.name,
@@ -1506,6 +1534,103 @@ mod tests {
         let result = task.await.unwrap().expect("match");
         assert_eq!(result.matched_post_id, POST_A);
         assert_eq!(result.peer_username, PEER_A);
+    }
+
+    #[tokio::test]
+    async fn catalog_lookup_exhaustion_is_not_a_bad_cursor() {
+        let server = MockServer::start().await;
+        let state = healthy_state(&server).await;
+        let result = resolve_catalog(&state, &[], Instant::now()).await;
+        assert!(matches!(
+            result,
+            Err(CoreError::WaitProviderDegraded { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn healthy_event_backfills_dm_after_disconnect_scan_without_another_post() {
+        let server = MockServer::start().await;
+        mount_baseline(&server).await;
+        // The arm and disconnect scans both finish before the new DM appears.
+        let scans = Arc::new(tokio::sync::Semaphore::new(0));
+        let scanned = scans.clone();
+        let count = AtomicU64::new(0);
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/users/{BOT_ID}/channels")))
+            .respond_with(move |_: &Request| {
+                let catalog = if count.fetch_add(1, Ordering::SeqCst) < 2 {
+                    serde_json::json!([])
+                } else {
+                    serde_json::json!([{"id": DM_C, "name": dm_c(), "type":"D",
+                        "last_post_at":1_780_000_000_400i64}])
+                };
+                scanned.add_permits(1);
+                ResponseTemplate::new(200).set_body_json(catalog)
+            })
+            .mount(&server)
+            .await;
+        mount_posts(
+            &server,
+            DM_C,
+            POST_C,
+            PEER_C_ID,
+            1_780_000_000_400,
+            "during outage",
+        )
+        .await;
+        let state = Arc::new(healthy_state(&server).await);
+        let ws = state.ws_state_holder.lock().await.clone().unwrap();
+        let wait_state = state.clone();
+        let task = tokio::spawn(async move {
+            wait_with_params_inbox(
+                &wait_state,
+                WaitInboxRequest {
+                    timeout_secs: 5,
+                    contains: None,
+                    pattern: None,
+                    mention: false,
+                    after: None,
+                    replace_wait_id: None,
+                    coalesce_ms: None,
+                    deadline: Instant::now() + Duration::from_secs(5),
+                },
+            )
+            .await
+        });
+        let emit = |connection| {
+            state.event_bus.emit(DaemonEvent {
+                seq: 0,
+                kind: DaemonEventKind::ConnectionStateChanged,
+                payload: DaemonEventPayloadInner::ConnectionStateChanged(
+                    chanvoy_core::ConnectionStateChangedPayload {
+                        profile: state.profile.name.clone(),
+                        provider: Provider::Mattermost,
+                        state: connection,
+                        message: String::new(),
+                    },
+                ),
+            })
+        };
+        let wait_scan = async |n| {
+            drop(
+                tokio::time::timeout(Duration::from_secs(2), scans.acquire_many(n))
+                    .await
+                    .expect("catalog scan")
+                    .unwrap(),
+            );
+        };
+        wait_scan(1).await;
+        ws.bump_reconnect();
+        emit(WsConnectionState::Disconnected);
+        wait_scan(2).await;
+        emit(WsConnectionState::Healthy);
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("no later event should be needed")
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.matched_post_id, POST_C);
+        assert_eq!(result.peer_username, PEER_C);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2393,6 +2518,15 @@ mod tests {
 
     #[tokio::test]
     async fn quiet_inbox_replacement_wakes_without_a_message() {
+        quiet_inbox_case(false).await;
+    }
+
+    #[tokio::test]
+    async fn quiet_inbox_lost_observation_wakes_without_a_message() {
+        quiet_inbox_case(true).await;
+    }
+
+    async fn quiet_inbox_case(lose_observation: bool) {
         use std::future::Future;
         use std::task::Poll;
 
@@ -2401,7 +2535,7 @@ mod tests {
         let state = healthy_state(&server).await;
         let lease = state
             .wait_owners
-            .acquire_inbox(None, Duration::from_secs(30))
+            .acquire_inbox(None, Duration::from_secs(300))
             .await
             .unwrap();
         let old_id = lease.wait_id.clone();
@@ -2411,14 +2545,14 @@ mod tests {
         let original_cursor = raw.clone();
         let mut proven = Some(raw.clone());
         let req = WaitInboxRequest {
-            timeout_secs: 30,
+            timeout_secs: 300,
             contains: None,
             pattern: None,
             mention: false,
             after: Some(&raw),
             replace_wait_id: None,
             coalesce_ms: None,
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline: Instant::now() + Duration::from_secs(300),
         };
         let predicate = WaitPredicate::compile(
             &state.my_user_id,
@@ -2435,6 +2569,7 @@ mod tests {
         let mut coalesce = None;
         let client_gone = CancellationToken::new();
         let reconnects = current_reconnects(&state).await;
+        tokio::time::pause();
         let mut first = Box::pin(async {
             let _guard = guard;
             run_inbox_armed(
@@ -2462,6 +2597,34 @@ mod tests {
             Poll::Ready(())
         })
         .await;
+        if lose_observation {
+            let ws = state.ws_state_holder.lock().await.clone().unwrap();
+            // Flap once, recover, then stay unavailable without a bus event.
+            for connection in [
+                WsConnectionState::Disconnected,
+                WsConnectionState::Healthy,
+                WsConnectionState::Disconnected,
+            ] {
+                ws.set_state(connection).await;
+                tokio::time::advance(Duration::from_secs(30)).await;
+                std::future::poll_fn(|cx| {
+                    assert!(first.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            let outcome = tokio::time::timeout(Duration::from_secs(31), first)
+                .await
+                .expect("a silent outage must wake the wait before the deadman");
+            assert!(matches!(
+                outcome,
+                Err(CoreError::WaitProviderDegraded { .. })
+            ));
+            assert_eq!(proven.as_deref(), Some(original_cursor.as_str()));
+            assert_eq!(cursor.encode().unwrap(), original_cursor);
+            assert!(server.received_requests().await.unwrap().is_empty());
+            return;
+        }
         let replacement = state
             .wait_owners
             .acquire_inbox(Some(&old_id), Duration::from_secs(30));
@@ -3127,6 +3290,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn follow_coalesce_two_backlog_messages_are_one_v2_record() {
+        coalesced_backlog_case(false).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_reconnect_does_not_hold_pending_backlog() {
+        coalesced_backlog_case(true).await;
+    }
+
+    async fn coalesced_backlog_case(stall: bool) {
         let server = MockServer::start().await;
         mount_baseline(&server).await;
         mount_one_dm_catalog(&server, 0).await;
@@ -3155,6 +3327,7 @@ mod tests {
             .mount(&server)
             .await;
         let state = healthy_state(&server).await;
+        let ws = state.ws_state_holder.lock().await.clone().unwrap();
         let cursor = InboxCursorV1::empty(&state.profile.name, BOT_ID)
             .encode()
             .unwrap();
@@ -3183,8 +3356,27 @@ mod tests {
             .expect("open");
         assert_eq!(armed.event.mode(), WaitFollowMode::Armed);
         assert!(matches!(armed.event, InboxFollowStreamEvent::V2(_)));
+        let started = Arc::new(tokio::sync::Notify::new());
+        if stall {
+            let signal = started.clone();
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v4/users/{BOT_ID}/channels")))
+                .respond_with(move |_: &Request| {
+                    signal.notify_one();
+                    ResponseTemplate::new(503).set_delay(Duration::from_secs(10))
+                })
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            ws.bump_reconnect();
+        }
         let _ = armed.written.send(Ok(()));
 
+        if stall {
+            tokio::time::timeout(Duration::from_secs(1), started.notified())
+                .await
+                .expect("refresh started");
+        }
         let burst = tokio::time::timeout(Duration::from_millis(500), rx.recv())
             .await
             .expect("coalesced backlog")
@@ -3215,6 +3407,9 @@ mod tests {
             other => panic!("expected v2, got {other:?}"),
         }
         let _ = burst.written.send(Ok(()));
+        if stall {
+            handle.abort();
+        }
         drop(rx);
         let _ = handle.await;
     }

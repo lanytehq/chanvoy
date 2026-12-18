@@ -3259,6 +3259,37 @@ pub struct MattermostClient {
     author_cache: Arc<tokio::sync::RwLock<HashMap<String, AuthorCacheEntry>>>,
 }
 
+/// Preserve retryable outages and explicit auth refusals without exposing
+/// response bodies. Other invalid peers still make the catalog unprovable.
+fn inbox_lookup_error(error: CoreError) -> CoreError {
+    match error {
+        CoreError::Http(_) => CoreError::WaitProviderDegraded {
+            channel: "inbox".into(),
+            message: "could not reach the provider during inbox lookup".into(),
+        },
+        CoreError::Api { status, .. }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() =>
+        {
+            CoreError::WaitProviderDegraded {
+                channel: "inbox".into(),
+                message: format!(
+                    "provider temporarily unavailable during inbox lookup (HTTP {})",
+                    status.as_u16()
+                ),
+            }
+        }
+        CoreError::Api { status, .. } if matches!(status.as_u16(), 401 | 403) => CoreError::Api {
+            status,
+            message: "provider rejected the inbox lookup".into(),
+        },
+        CoreError::Api { status, .. } => {
+            cursor_uncertain(format!("inbox lookup failed (HTTP {})", status.as_u16()))
+        }
+        CoreError::Json(_) => cursor_uncertain("malformed inbox lookup response"),
+        other => other,
+    }
+}
+
 impl MattermostClient {
     pub fn new(profile: &Profile, token: String) -> Result<Self, CoreError> {
         let client = Client::builder()
@@ -3493,23 +3524,6 @@ impl MattermostClient {
             value: resolved,
             disposition,
         }
-    }
-
-    /// One author lookup. Returns `None` on any failure; the diagnostic
-    /// stays short and deliberately carries no response body, since a
-    /// user record holds more about a person than chanvoy needs.
-    async fn fetch_username(&self, user_id: &str) -> Option<String> {
-        self.fetch_username_within(user_id, AUTHOR_RESOLVE_TIMEOUT)
-            .await
-    }
-
-    /// The body of a single author lookup, with the deadline passed in
-    /// so a test can prove the elapsed path without waiting out the
-    /// production timeout.
-    async fn fetch_username_within(&self, user_id: &str, deadline: Duration) -> Option<String> {
-        self.fetch_username_assessed_within(user_id, deadline)
-            .await
-            .value
     }
 
     async fn fetch_username_assessed_within(
@@ -3986,12 +4000,34 @@ impl MattermostClient {
         Ok(catalog)
     }
 
-    /// Fail-closed username lookup for inbox results. Missing names are
-    /// not substituted with a user id.
+    /// Inbox delivery requires a verified peer name. Ordinary author
+    /// hydration may fall back to a user ID, but this lookup cannot.
     pub async fn required_username(&self, user_id: &str) -> Result<String, CoreError> {
-        self.fetch_username(user_id)
+        self.required_username_within(user_id, AUTHOR_RESOLVE_TIMEOUT)
             .await
-            .ok_or_else(|| cursor_uncertain("inbox peer username lookup failed"))
+    }
+
+    async fn required_username_within(
+        &self,
+        user_id: &str,
+        deadline: Duration,
+    ) -> Result<String, CoreError> {
+        #[derive(Deserialize)]
+        struct RawUser {
+            username: String,
+        }
+
+        let endpoint = format!("/users/{user_id}");
+        let lookup = self.request::<RawUser, Value>("GET", &endpoint, None);
+        match tokio::time::timeout(deadline, lookup).await {
+            Ok(Ok(user)) if !user.username.trim().is_empty() => Ok(user.username),
+            Ok(Ok(_)) => Err(cursor_uncertain("empty inbox peer username")),
+            Ok(Err(error)) => Err(inbox_lookup_error(error)),
+            Err(_) => Err(CoreError::WaitProviderDegraded {
+                channel: "inbox".into(),
+                message: "inbox peer username lookup timed out".into(),
+            }),
+        }
     }
 
     /// Create a public channel. The channel lands on the profile's
@@ -4161,7 +4197,8 @@ impl MattermostClient {
         }
         let raw: RawChannel = self
             .request("GET", &format!("/channels/{channel_id}"), None::<Value>)
-            .await?;
+            .await
+            .map_err(inbox_lookup_error)?;
         if raw.channel_type != "D" {
             return Err(cursor_uncertain(
                 "inbox new-DM lookup is not a direct channel",
@@ -9144,6 +9181,133 @@ monitored_channels = ["per-003", "per-004"]
         }
 
         #[tokio::test]
+        async fn required_inbox_username_distinguishes_outages_from_invalid_peers() {
+            let server = MockServer::start().await;
+            for (id, response) in [
+                (
+                    "slow",
+                    ResponseTemplate::new(200).set_delay(Duration::from_secs(30)),
+                ),
+                (
+                    "throttled",
+                    ResponseTemplate::new(429).set_body_string("private body"),
+                ),
+                (
+                    "unavailable",
+                    ResponseTemplate::new(503).set_body_string("private body"),
+                ),
+                (
+                    "unauthorized",
+                    ResponseTemplate::new(401).set_body_string("private body"),
+                ),
+                (
+                    "forbidden",
+                    ResponseTemplate::new(403).set_body_string("private body"),
+                ),
+                (
+                    "malformed",
+                    ResponseTemplate::new(200).set_body_string("private body"),
+                ),
+                (
+                    "empty",
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({"username":"  "})),
+                ),
+                (
+                    "good",
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"username":"known"})),
+                ),
+            ] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/api/v4/users/{id}")))
+                    .respond_with(response)
+                    .mount(&server)
+                    .await;
+            }
+            let client =
+                MattermostClient::new(&seat_profile(&server.uri()), "test-token".into()).unwrap();
+
+            for status in [403, 503] {
+                Mock::given(method("GET"))
+                    .and(path(format!("/api/v4/channels/{status}")))
+                    .respond_with(ResponseTemplate::new(status).set_body_string("private body"))
+                    .mount(&server)
+                    .await;
+                let error = client
+                    .get_direct_channel(&status.to_string())
+                    .await
+                    .unwrap_err();
+                assert!(!error.to_string().contains("private body"));
+                match status {
+                    403 => assert!(matches!(
+                        error,
+                        CoreError::Api {
+                            status: reqwest::StatusCode::FORBIDDEN,
+                            ..
+                        }
+                    )),
+                    _ => assert!(matches!(error, CoreError::WaitProviderDegraded { .. })),
+                }
+            }
+            assert_eq!(
+                client
+                    .required_username_within("good", Duration::from_secs(2))
+                    .await
+                    .unwrap(),
+                "known"
+            );
+            for id in ["slow", "throttled", "unavailable"] {
+                let error = client
+                    .required_username_within(
+                        id,
+                        if id == "slow" {
+                            Duration::from_millis(50)
+                        } else {
+                            Duration::from_secs(2)
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, CoreError::WaitProviderDegraded { .. }));
+                assert!(!error.to_string().contains("private body"));
+            }
+
+            for (id, status) in [
+                ("unauthorized", reqwest::StatusCode::UNAUTHORIZED),
+                ("forbidden", reqwest::StatusCode::FORBIDDEN),
+            ] {
+                let error = client
+                    .required_username_within(id, Duration::from_secs(2))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    matches!(&error, CoreError::Api { status: actual, .. } if *actual == status)
+                );
+                assert!(!error.to_string().contains("private body"));
+            }
+
+            for id in ["malformed", "empty"] {
+                let error = client
+                    .required_username_within(id, Duration::from_secs(2))
+                    .await
+                    .unwrap_err();
+                assert!(matches!(error, CoreError::WaitFilterInvalid(_)));
+                assert!(!error.to_string().contains("private body"));
+            }
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let unreachable = format!("http://{}", listener.local_addr().unwrap());
+            drop(listener);
+            let transport =
+                MattermostClient::new(&seat_profile(&unreachable), "test-token".into()).unwrap();
+            let error = transport
+                .required_username_within("peer", Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, CoreError::WaitProviderDegraded { .. }));
+        }
+
+        #[tokio::test]
         async fn assessed_batches_preserve_timeouts_across_early_return_and_success() {
             let server = MockServer::start().await;
             for id in ["a-slow", "z-slow"] {
@@ -9308,12 +9472,13 @@ monitored_channels = ["per-003", "per-004"]
             // the test proves the elapsed path in milliseconds.
             let started = std::time::Instant::now();
             let resolved = client
-                .fetch_username_within("u-1", Duration::from_millis(50))
+                .fetch_username_assessed_within("u-1", Duration::from_millis(50))
                 .await;
             assert!(
-                resolved.is_none(),
+                resolved.value.is_none(),
                 "a stalled lookup must give up rather than wait for a response that is not coming"
             );
+            assert_eq!(resolved.disposition, LookupDisposition::InnerLookupDropped);
             assert!(
                 started.elapsed() < Duration::from_secs(5),
                 "the deadline must actually bound the wait"
