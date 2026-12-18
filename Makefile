@@ -185,7 +185,7 @@ workflow-lint:
 # `pr-final` to keep day-to-day CI fast — these scans are the
 # release-cycle gate, not the commit-cycle gate.
 #
-# Goneat install: `sfetch --repo fulmenhq/goneat --tag v0.6.6` (or a
+# Goneat install: `sfetch --repo fulmenhq/goneat --tag v0.6.12` (or a
 # later tag). The targets below check for goneat presence and fail
 # with a clear install hint if it isn't on PATH. Defensible failure
 # mode for a release gate — letting a misconfigured environment ship
@@ -209,6 +209,7 @@ security-scan: ## Run goneat security (cargo-audit + cargo-deny on Rust)
 		exit 1; \
 	fi
 	goneat security --fail-on high
+	@test ! -e target/advisory-dbs || { echo "[!!] Local advisory cache would contaminate the source SBOM" >&2; exit 1; }
 
 license-check: ## Run goneat license compliance per .goneat/dependencies.yaml
 	@if ! command -v goneat >/dev/null 2>&1; then \
