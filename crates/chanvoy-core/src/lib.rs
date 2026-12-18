@@ -3162,10 +3162,16 @@ pub(crate) struct RawPost {
 /// non-defaulted field would turn that into a decode failure.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct PostsEnvelope {
-    #[serde(default)]
-    pub order: Vec<String>,
+    #[serde(default, deserialize_with = "post_order")]
+    pub order: Option<Vec<String>>,
     #[serde(default)]
     pub posts: BTreeMap<String, RawPost>,
+}
+
+// Preserve map-only responses, but distinguish them from an explicit empty
+// page. A present null or malformed order must still fail deserialization.
+fn post_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::<String>::deserialize(d).map(Some)
 }
 
 /// The thread a post belongs to, as chanvoy reports it.
@@ -3688,7 +3694,7 @@ impl MattermostClient {
                 )
                 .await?;
 
-            let raw = Self::validated_posts_from_envelope(response, channel_id)?;
+            let raw = Self::validated_after_page(response, channel_id, after_post_id)?;
             if raw.is_empty() {
                 break;
             }
@@ -3708,6 +3714,29 @@ impl MattermostClient {
         Self::sort_chronologically(&mut messages);
 
         Ok(messages)
+    }
+
+    // A reply can bring its earlier thread root along in the posts map.
+    // Only ordered IDs belong to this page. Validate even the context rows
+    // before narrowing membership, then paginate by the number of results.
+    fn validated_after_page(
+        mut page: PostsEnvelope,
+        channel: &str,
+        anchor: &str,
+    ) -> Result<Vec<RawPost>, CoreError> {
+        let order = page.order.take();
+        let mut posts = Self::validated_posts_from_envelope(page, channel)?;
+        if let Some(ids) = order {
+            let members: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+            posts.retain(|p| members.contains(p.id.as_str()));
+            if posts.len() != ids.len() || members.contains(anchor) {
+                return Err(CoreError::Api {
+                    status: StatusCode::BAD_GATEWAY,
+                    message: "inconsistent provider order for an exclusive post page".into(),
+                });
+            }
+        }
+        Ok(posts)
     }
 
     /// Refuse substituted or foreign candidates before hydrate/filter.
@@ -4453,8 +4482,9 @@ impl MattermostClient {
         // this order — search results must never be re-sorted, or the
         // operator loses the ranking they asked for.
         let limit = limit as usize;
-        let mut ranked = Vec::with_capacity(response.order.len().min(limit));
-        for id in response.order.iter().take(limit) {
+        let order = response.order.unwrap_or_default();
+        let mut ranked = Vec::with_capacity(order.len().min(limit));
+        for id in order.iter().take(limit) {
             if let Some(raw) = response.posts.get(id) {
                 ranked.push(raw.clone());
             }
@@ -6768,6 +6798,38 @@ mod tests {
     use std::sync::Mutex;
 
     static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn after_page_distinguishes_context_missing_order_and_inconsistent_membership() {
+        let page = serde_json::json!({"posts":{"a":{"id":"a","channel_id":"channel","user_id":"u","create_at":1,"message":"body"}}});
+        let parse = |value: Value| {
+            MattermostClient::validated_after_page(
+                serde_json::from_value(value).unwrap(),
+                "channel",
+                "anchor",
+            )
+        };
+        assert_eq!(parse(page.clone()).unwrap().len(), 1);
+        let mut ordered = page;
+        ordered["order"] = serde_json::json!([]);
+        assert!(parse(ordered.clone()).unwrap().is_empty());
+        for ids in [vec!["a", "a"], vec!["missing"]] {
+            ordered["order"] = serde_json::json!(ids);
+            assert!(parse(ordered.clone()).is_err());
+        }
+        ordered["order"] = serde_json::json!(["a"]);
+        assert!(MattermostClient::validated_after_page(
+            serde_json::from_value(ordered.clone()).unwrap(),
+            "channel",
+            "a"
+        )
+        .is_err());
+        ordered["order"] = Value::Null;
+        assert!(serde_json::from_value::<PostsEnvelope>(ordered.clone()).is_err());
+        ordered["order"] = serde_json::json!([]);
+        ordered["posts"]["a"]["channel_id"] = serde_json::json!("other");
+        assert!(parse(ordered).is_err());
+    }
 
     #[test]
     fn durable_pid_dir_and_file_refuse_planted_links() {
