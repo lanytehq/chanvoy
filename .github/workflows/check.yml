@@ -92,6 +92,7 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
+          set -euo pipefail
           read -ra budget <<< "$BUILD_CAMPAIGN_ARGS"
           run_recovery() {
             python3 -B scripts/build-campaign.py run "${budget[@]}" -- cargo test --locked \
