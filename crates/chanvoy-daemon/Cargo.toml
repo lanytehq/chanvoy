@@ -16,7 +16,7 @@ publish.workspace = true
 [dependencies]
 chanvoy-core = { path = "../chanvoy-core" }
 chanvoy-ipc = { path = "../chanvoy-ipc" }
-chrono = { workspace = true }
+time = { workspace = true }
 dirs = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
@@ -34,6 +34,7 @@ waitprims-async = { workspace = true }
 waitprims-core = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 wiremock = "0.6"
 

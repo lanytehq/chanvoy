@@ -193,16 +193,6 @@ fn is_retryable_provider(err: &CoreError) -> bool {
     }
 }
 
-fn is_terminal_auth(err: &CoreError) -> bool {
-    matches!(
-        err,
-        CoreError::Api {
-            status: StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-            ..
-        }
-    )
-}
-
 /// Refuse zero / empty wait windows before any subscribe or provider work.
 pub(crate) fn validate_wait_timeout_secs(timeout_secs: u64) -> Result<(), CoreError> {
     if timeout_secs == 0 {
@@ -1663,7 +1653,7 @@ fn refuse_ws_snapshot(snapshot: WsAdmissionSnapshot<'_>, channel: &str) -> Resul
         channel: channel.to_string(),
         message: format!(
             "websocket observation is currently unavailable (state={}); \
-             run `chanvoy auto-setup` to repair the ownable daemon",
+             check `chanvoy daemon status` and re-arm from the last confirmed cursor after recovery",
             ws_state_name(snapshot.connection)
         ),
     })
@@ -1747,7 +1737,6 @@ where
         // Bound every attempt by remaining deadline (entarch R2 finding 1).
         match timeout(remaining, op()).await {
             Ok(Ok(v)) => return Ok(v),
-            Ok(Err(err)) if is_terminal_auth(&err) => return Err(err),
             Ok(Err(err)) if is_retryable_provider(&err) => {
                 saw_retryable = true;
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1755,11 +1744,17 @@ where
                     return Err(deadline_error(
                         channel,
                         true,
-                        Some(format!("provider error until deadline: {err}")),
+                        Some("provider error until deadline".into()),
                     ));
                 }
                 sleep(delay.min(remaining).min(BACKOFF_CAP)).await;
                 delay = (delay * 2).min(BACKOFF_CAP);
+            }
+            Ok(Err(CoreError::Api { status, .. })) => {
+                return Err(CoreError::Api {
+                    status,
+                    message: "provider rejected the wait request".into(),
+                })
             }
             Ok(Err(err)) => return Err(err),
             Err(_) => {
@@ -2391,7 +2386,8 @@ mod tests {
         match err {
             CoreError::WaitProviderDegraded { channel, message } => {
                 assert_eq!(channel, "org/panel");
-                assert!(message.contains("auto-setup"));
+                assert!(message.contains("daemon status"));
+                assert!(message.contains("last confirmed cursor"));
                 assert!(!message.contains("private.example"));
                 assert!(!message.contains("secret"));
             }

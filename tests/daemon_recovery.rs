@@ -19,6 +19,7 @@ struct ProviderState {
     delay: AtomicU64,
     status: AtomicU16,
     wrong: AtomicBool,
+    catalog_down: AtomicBool,
     ws_closed: AtomicBool,
     cached_status: AtomicU16,
     starts: AtomicUsize,
@@ -138,6 +139,14 @@ async fn serve(mut socket: TcpStream, state: Arc<ProviderState>) {
             status = state.cached_status.load(Ordering::SeqCst);
         }
         json!({"id":"bot-id","username":if state.wrong.load(Ordering::SeqCst){"agent-other"}else{"agent-test"},"is_bot":true})
+    } else if path == "/api/v4/users/bot-id/channels" && state.catalog_down.load(Ordering::SeqCst) {
+        status = 503;
+        json!({"message":"synthetic private response"})
+    } else if path == "/api/v4/users/bot-id/channels" {
+        json!([{"id":"dm-id", "name":"bot-id__peer-id", "type":"D"}])
+    } else if path == "/api/v4/users/peer-id" {
+        status = 503;
+        json!({"message":"synthetic private response"})
     } else if path == "/api/v4/users/me/teams" {
         json!([team])
     } else if path == "/api/v4/teams/name/org-lanytehq" {
@@ -188,6 +197,34 @@ async fn ready(env: &TestEnv) {
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+#[tokio::test]
+async fn inbox_peer_failure_is_retryable_through_the_cli() {
+    let env = TestEnv::new("inbox-peer-outage").await;
+    let provider = SyntheticProvider::new().await;
+    provider.mount(&env);
+    let daemon = spawn_daemon(&env).await;
+    let _guard = env.daemon_guard();
+    ready(&env).await;
+    for catalog_down in [false, true] {
+        provider
+            .state
+            .catalog_down
+            .store(catalog_down, Ordering::SeqCst);
+        let out = run_chanvoy(&env, &["--json", "wait", "--inbox", "--timeout", "1s"]).await;
+
+        assert_eq!(out.status.code(), Some(2));
+        let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["error_class"], "provider", "{result}");
+        assert_eq!(result["retryable"], true);
+        if !catalog_down {
+            assert!(result["message"].as_str().unwrap().contains("503"));
+        }
+        assert!(!result.to_string().contains("synthetic private response"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("synthetic private response"));
+    }
+    assert!(stop_daemon_cleanly(&env, daemon).await);
 }
 
 #[tokio::test]

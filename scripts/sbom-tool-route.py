@@ -44,10 +44,9 @@ def fixture_child(args):
 
 
 def denied_fetch_fixture(case_root, port):
-    """Keep the meta-reference local so this named negative targets the canary."""
+    """Use Goneat’s embedded metaschema so the only external reference targets the canary."""
     closure = case_root / "owned-closure"
     closure.mkdir(mode=0o700)
-    shutil.copyfile(schema.SCHEMA_ROOT / "draft07.schema.json", closure / "draft07.schema.json")
     fixture = closure / "owned-schema.json"
     fixture.write_text(json.dumps({"$schema": "http://json-schema.org/draft-07/schema#",
                                    "$id": "https://synthetic.invalid/root.json",

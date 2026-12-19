@@ -81,7 +81,19 @@ def reference_closure(documents):
     return count
 
 
-def preflight(directory=SCHEMA_ROOT):
+META = "draft07.schema.json"
+
+
+def snapshot_path(directory, name):
+    # Goneat reserves json-schema.org for its embedded metaschemas. Keep
+    # Draft 7 in the pinned closure, outside the validator's --ref-dir.
+    return (directory.parent if name == META else directory) / name
+
+
+def preflight(directory=SCHEMA_ROOT, *, snapshot=False):
+    directory = Path(directory)
+    if snapshot and {p.name for p in directory.iterdir()} != set(SCHEMAS) - {META}:
+        raise EvidenceError("unexpected validator reference directory")
     # This trusted manifest is a reviewed source input, never regenerated from
     # the received directory. Hard-coded identities/hashes also bind its shape.
     manifest = json.loads(regular_bytes(SCHEMA_ROOT / "manifest.json"))
@@ -94,7 +106,7 @@ def preflight(directory=SCHEMA_ROOT):
         entry = manifest["files"][name]
         if entry.get("sha256") != expected or entry.get("id") != identity:
             raise EvidenceError("schema manifest changed")
-        content = regular_bytes(Path(directory) / name)
+        content = regular_bytes(snapshot_path(directory, name) if snapshot else directory / name)
         if sha(content) != expected:
             raise EvidenceError("schema hash mismatch: " + name)
         document = json.loads(content)
@@ -147,7 +159,7 @@ def child():
         if sha(regular_bytes(args.goneat)) != args.tool_sha256:
             raise EvidenceError("validator tool changed")
         if args.data:
-            preflight(args.schema_dir)
+            preflight(args.schema_dir, snapshot=True)
             if sha(regular_bytes(args.data)) != args.data_sha256:
                 raise EvidenceError("validation data changed")
             argv = [str(args.goneat), "schema", "validate-data", "--schema-file",
@@ -182,7 +194,7 @@ def validate(controller, data, goneat, schema_dir=SCHEMA_ROOT):
     schemas = snapshot / "schemas"
     schemas.mkdir(mode=0o700)
     for name, content in closure.items():
-        path = schemas / name
+        path = snapshot_path(schemas, name)
         path.write_bytes(content)
         path.chmod(0o444)
     bom = snapshot / "bom.json"
@@ -219,13 +231,14 @@ def validate(controller, data, goneat, schema_dir=SCHEMA_ROOT):
             or sha(regular_bytes(tool)) != tool_hash):
         raise EvidenceError("validation source/data/tool changed")
     for name, content in closure.items():
-        if regular_bytes(schemas / name) != content or regular_bytes(Path(schema_dir) / name) != content:
+        if regular_bytes(snapshot_path(schemas, name)) != content or regular_bytes(Path(schema_dir) / name) != content:
             raise EvidenceError("validation schema changed")
     witnesses = [json.loads(regular_bytes(path)) for path in (version_marker, marker)]
     if any(not isinstance(x, dict) or x.get("exec_requested") is not True
            or x.get("tool_sha256") != tool_hash for x in witnesses):
         raise EvidenceError("missing validator invocation witness")
     controller.receipt["schema_validation"] = {
+        "draft07_resolution": "validator-embedded",
         "validator": version, "validator_sha256": tool_hash,
         "bom_sha256": sha(source_data), "schemas_sha256": {k: sha(v) for k, v in closure.items()},
         "schema_source_commit": SOURCE_COMMIT, "closed_references": references,

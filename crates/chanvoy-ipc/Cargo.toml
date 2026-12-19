@@ -15,7 +15,7 @@ publish.workspace = true
 
 [dependencies]
 chanvoy-core = { path = "../chanvoy-core" }
-chrono = { workspace = true }
+time = { workspace = true }
 ipcprims = { git = "https://github.com/3leaps/ipcprims.git", tag = "v0.2.0", features = ["peer", "async"] }
 reqwest = { workspace = true }
 serde = { workspace = true }

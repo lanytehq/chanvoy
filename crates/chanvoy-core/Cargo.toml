@@ -14,7 +14,7 @@ readme.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono = { workspace = true }
+time = { workspace = true }
 dirs = { workspace = true }
 # Reuse the locked validator; external schema retrieval is disabled.
 jsonschema = { version = "=0.30.0", default-features = false }

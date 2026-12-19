@@ -1,8 +1,8 @@
 {
   "goneat": {
-    "archive_sha256": "4319d262c5bf06a663620b1dc10c5862546cf48228913b56f48ca88328a0f458",
-    "archive_url": "https://github.com/fulmenhq/goneat/releases/download/v0.6.6/goneat_v0.6.6_linux_amd64.tar.gz",
-    "version": "0.6.6"
+    "archive_sha256": "3012d1e568bfca2d515e7cb93b9d90699d582fe9f933c5bc43a0af184f64e8a5",
+    "archive_url": "https://github.com/fulmenhq/goneat/releases/download/v0.6.12/goneat_v0.6.12_linux_amd64.tar.gz",
+    "version": "0.6.12"
   },
   "syft": {
     "catalogers": [

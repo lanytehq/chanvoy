@@ -1,6 +1,8 @@
 //! Static contracts for the first-public release documentation and gates.
 
-fn dated_field(document: &str, prefix: &str) -> Option<chrono::NaiveDate> {
+use time::{macros::format_description, Date};
+
+fn dated_field(document: &str, prefix: &str) -> Option<Date> {
     let mut fields = document
         .lines()
         .filter_map(|line| line.strip_prefix(prefix));
@@ -8,8 +10,12 @@ fn dated_field(document: &str, prefix: &str) -> Option<chrono::NaiveDate> {
     if fields.next().is_some() {
         return None;
     }
-    let date = chrono::NaiveDate::parse_from_str(field, "%Y-%m-%d").ok()?;
-    (date.format("%Y-%m-%d").to_string() == field).then_some(date)
+    let date = Date::parse(field, format_description!("[year]-[month]-[day]")).ok()?;
+    (date
+        .format(format_description!("[year]-[month]-[day]"))
+        .ok()?
+        == field)
+        .then_some(date)
 }
 
 fn consistent_release_date(changelog: &str, notes: &str, release: &str) -> bool {

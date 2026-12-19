@@ -18,7 +18,7 @@
 all-features = true
 
 [advisories]
-db-path = "target/advisory-dbs"
+# Keep the default Cargo cache outside the source tree for SBOM scans.
 db-urls = ["https://github.com/RustSec/advisory-db"]
 
 # Per-advisory exceptions. Each is a deliberate decision documented
@@ -32,8 +32,8 @@ db-urls = ["https://github.com/RustSec/advisory-db"]
 # no matches.
 #
 # RUSTSEC-2024-0449 (unsafe-libyaml unmaintained): reached through
-# serde_yaml / serde_yaml_ng in rsfulmen (via sysprims and as a dev
-# dependency). Unmaintained notice only, no known vulnerability. Accepted
+# serde_yaml_ng in the rsfulmen schema validation dev dependency.
+# Unmaintained notice only, no known vulnerability. Accepted
 # until the planned replacement with 3leaps/yamlprims.
 ignore = [
     { id = "RUSTSEC-2024-0449", reason = "unmaintained; replacement with 3leaps/yamlprims planned" },

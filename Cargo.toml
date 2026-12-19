@@ -38,13 +38,13 @@ readme = "README.md"
 publish = false
 
 [workspace.dependencies]
-chrono = { version = "0.4.42", default-features = false, features = ["clock"] }
+time = { version = "0.3.47", features = ["formatting", "macros", "parsing"] }
 clap = { version = "4.5.38", features = ["derive"] }
 dirs = "6.0.0"
 regex = "1.11.1"
 reqwest = { version = "=0.13.3", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.145"
+serde_json = "1.0.157"
 sha2 = "0.10.8"
 tempfile = "3.20.0"
 thiserror = "2.0.16"
@@ -59,9 +59,9 @@ waitprims-async = { git = "https://github.com/3leaps/waitprims", tag = "v0.2.3" 
 waitprims-core = { git = "https://github.com/3leaps/waitprims", tag = "v0.2.3" }
 # File-backed JSON Schema only. `schema-validation` enables rsfulmen's
 # `crucible` feature (compile-required). Foundry catalogs stay off.
-rsfulmen = { version = "0.2.0", default-features = false, features = ["schema-validation"] }
-sysprims-proc = { git = "https://github.com/3leaps/sysprims.git", tag = "v0.1.16", default-features = false }
-sysprims-signal = { git = "https://github.com/3leaps/sysprims.git", tag = "v0.1.16" }
+rsfulmen = { version = "0.3.1", default-features = false, features = ["schema-validation"] }
+sysprims-proc = { git = "https://github.com/3leaps/sysprims.git", tag = "v0.7.0", default-features = false }
+sysprims-signal = { git = "https://github.com/3leaps/sysprims.git", tag = "v0.7.0" }
 
 [dependencies]
 chanvoy-cli = { path = "crates/chanvoy-cli" }
@@ -70,7 +70,7 @@ tokio = { workspace = true }
 [dev-dependencies]
 chanvoy-core = { path = "crates/chanvoy-core" }
 chanvoy-mcp = { path = "crates/chanvoy-mcp" }
-chrono = { workspace = true }
+time = { workspace = true }
 # libc: PER-008D test harness uses `libc::getsid` to assert the daemon
 # is its own session leader (proof that setsid took effect). Also used
 # by `AutoSetupDaemonGuard`'s sync-Drop force-kill path.

@@ -498,7 +498,14 @@ class SchemaTests(unittest.TestCase):
                         return "[]"
                     pinned = json.loads((Path(__file__).resolve().parent / "sbom-tools.json").read_text())
                     return json.dumps({"binaryVersion": "v" + pinned["goneat"]["version"]})
-                if change == "bom":
+                refs = Path(argv[argv.index("--schema-dir") + 1])
+                self.assertEqual(schema.preflight(refs, snapshot=True), schema.preflight())
+                self.assertFalse((refs / schema.META).exists())
+                if change == "meta":
+                    meta = refs.parent / schema.META
+                    meta.chmod(0o644)
+                    meta.write_text("{}")
+                elif change == "bom":
                     snapshot = Path(argv[argv.index("--data") + 1])
                     snapshot.chmod(0o644)
                     value = json.loads(snapshot.read_text())
@@ -540,7 +547,7 @@ class SchemaTests(unittest.TestCase):
 
     def test_bom_and_closure_snapshots_are_bound_and_tampering_refuses(self):
         self.snapshot_control()
-        for change in ("bom", "source", "schema", "setup-failure", "version-shape", "hosted-snapshot-seam"):
+        for change in ("bom", "source", "schema", "meta", "setup-failure", "version-shape", "hosted-snapshot-seam"):
             with self.subTest(change=change):
                 self.snapshot_control(change)
 
@@ -847,8 +854,7 @@ class RouteFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="cv-fetch-fixture-") as directory:
             root = Path(directory)
             fixture, data = route.denied_fetch_fixture(root, 12345)
-            self.assertEqual(schema.regular_bytes(fixture.parent / "draft07.schema.json"),
-                             schema.regular_bytes(schema.SCHEMA_ROOT / "draft07.schema.json"))
+            self.assertEqual(list(fixture.parent.iterdir()), [fixture])
             self.assertEqual(json.loads(fixture.read_text())["$ref"], "http://127.0.0.1:12345/validator-ref")
             tool = root / "owned-validator"
             tool.write_bytes(b"owned synthetic tool")

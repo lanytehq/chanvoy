@@ -119,7 +119,7 @@ fn rustc_version() -> Option<String> {
 }
 
 fn utc_now_rfc3339() -> String {
-    // Prefer shell date so build.rs stays free of chrono.
+    // Prefer shell date so build.rs does not need a date-handling dependency.
     if let Ok(output) = Command::new("date")
         .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
         .output()

@@ -123,6 +123,28 @@ fields report unknown evidence, rather than inferred token failure. Setup skips
 cursor seeding while degraded and keeps existing waits intact. Explicit profile
 refresh still requires fresh parent validation and an owned predecessor stop.
 
+### Recovering an inbox watch
+
+Reads and sends can succeed while WebSocket observation is unavailable.
+Check `chanvoy --profile <name> daemon status --json` for the remote identity
+probe, WebSocket connection state and observation admission. A true
+`observation_ready` means the observation gate is open. The overall result
+can still be degraded if the identity probe was inconclusive.
+
+An armed inbox wait checks DM history again after WebSocket authentication.
+While listening it checks local observation readiness every 30 seconds.
+Two consecutive failed checks end the wait with a provider failure. These
+checks make no network requests. A transient peer lookup failure also reports
+a retryable provider error. Keep the last confirmed inbox cursor and re-arm
+with `--after` and backoff once observation recovers.
+
+`auto-setup` preserves a responsive daemon, including its active waits.
+If observation stays unavailable, coordinate with the profile owner before
+using `chanvoy --profile <name> daemon restart`. If the parent identity
+probe times out, the command has not attempted to stop the daemon. Retry
+after connectivity recovers. Check for delayed DMs before starting a new
+watch without a saved cursor.
+
 ### Daemon generation during setup
 
 `auto-setup` reuses a healthy or remotely degraded daemon only when its complete

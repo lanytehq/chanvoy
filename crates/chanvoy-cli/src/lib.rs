@@ -42,9 +42,9 @@ use chanvoy_core::{
     WAIT_CHANNELS_MIN_ARMS, WAIT_DM_HELP, WAIT_FOLLOW_COALESCE_MS_MAX, WAIT_INBOX_HELP,
 };
 use chanvoy_daemon::{daemon_client, ping, start, status, DaemonError};
-use chrono::{TimeZone, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use thiserror::Error;
+use time::{macros::format_description, OffsetDateTime};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -6091,10 +6091,16 @@ fn format_ts(millis: Option<i64>) -> String {
     let Some(ms) = millis else {
         return "—".to_string();
     };
-    match Utc.timestamp_millis_opt(ms).single() {
-        Some(dt) => dt.format("%Y-%m-%d %H:%MZ").to_string(),
+    match offset_datetime_from_millis(ms) {
+        Some(dt) => dt
+            .format(format_description!("[year]-[month]-[day] [hour]:[minute]Z"))
+            .unwrap_or_else(|_| ms.to_string()),
         None => ms.to_string(),
     }
+}
+
+fn offset_datetime_from_millis(millis: i64) -> Option<OffsetDateTime> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000).ok()
 }
 
 fn truncate(s: &str, max: usize) -> &str {
@@ -7775,15 +7781,21 @@ fn format_message(message: &Message) -> String {
 }
 
 fn format_timestamp(millis: i64) -> String {
-    match Utc.timestamp_millis_opt(millis).single() {
-        Some(timestamp) => timestamp.format("%Y-%m-%d %H:%M:%S").to_string(),
+    match offset_datetime_from_millis(millis) {
+        Some(timestamp) => timestamp
+            .format(format_description!(
+                "[year]-[month]-[day] [hour]:[minute]:[second]"
+            ))
+            .unwrap_or_else(|_| millis.to_string()),
         None => millis.to_string(),
     }
 }
 
 fn format_dm_timestamp(millis: i64) -> String {
-    match Utc.timestamp_millis_opt(millis).single() {
-        Some(timestamp) => timestamp.format("%Y-%m-%d %H:%M").to_string(),
+    match offset_datetime_from_millis(millis) {
+        Some(timestamp) => timestamp
+            .format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
+            .unwrap_or_else(|_| millis.to_string()),
         None => millis.to_string(),
     }
 }
