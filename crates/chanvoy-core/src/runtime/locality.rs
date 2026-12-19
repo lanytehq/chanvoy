@@ -70,6 +70,16 @@ pub(super) fn validate_local_directory(
 /// Socket roots may be reaped, but must still be proved native/local. This
 /// checker does not grant persistent-authority status to socket-only roots.
 pub(super) fn validate_native_local_filesystem(fd: i32) -> Result<(), RuntimeError> {
+    validate_filesystem(fd, false)
+}
+
+// A legacy socket can live on /run or /tmp. This exception never applies
+// to lifecycle authority, records or managed socket roots.
+pub(super) fn validate_legacy_socket_filesystem(fd: i32) -> Result<(), RuntimeError> {
+    validate_filesystem(fd, true)
+}
+
+fn validate_filesystem(fd: i32, _legacy_socket: bool) -> Result<(), RuntimeError> {
     let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: fd is a live directory descriptor and stat is writable.
     if unsafe { libc::fstatfs(fd, stat.as_mut_ptr()) } != 0 {
@@ -98,6 +108,9 @@ pub(super) fn validate_native_local_filesystem(fd: i32) -> Result<(), RuntimeErr
     }
     #[cfg(target_os = "linux")]
     {
+        if _legacy_socket && stat.f_type == libc::TMPFS_MAGIC {
+            return Ok(());
+        }
         if ![
             libc::EXT4_SUPER_MAGIC,
             libc::XFS_SUPER_MAGIC,

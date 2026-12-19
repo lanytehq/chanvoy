@@ -141,6 +141,28 @@ fn scan_native(
     referenced: &[ProcessId],
     deadline: Instant,
 ) -> Result<NativeInventory, RuntimeError> {
+    scan_native_scoped(uid, referenced, deadline, None)
+}
+
+// Legacy recovery does not signal a process. Only that operation can
+// exclude an exact, different legacy profile before executable inspection.
+// The normal bracket over UID, birth and the entire argv digest still applies.
+pub(super) fn orphan_inventory(
+    uid: u32,
+    profile: &str,
+    deadline: Instant,
+) -> Result<NativeInventory, RuntimeError> {
+    reconcile_scans(deadline, || {
+        scan_native_scoped(uid, &[], deadline, Some(profile))
+    })
+}
+
+fn scan_native_scoped(
+    uid: u32,
+    referenced: &[ProcessId],
+    deadline: Instant,
+    orphan: Option<&str>,
+) -> Result<NativeInventory, RuntimeError> {
     #[cfg(target_os = "linux")]
     let caller_ns = {
         let current = RuntimeProcess::observe_current()?;
@@ -149,6 +171,8 @@ fn scan_native(
     scan_staged(
         if cfg!(target_os = "macos") {
             OwnerScope::Selected(uid)
+        } else if let Some(profile) = orphan {
+            OwnerScope::Orphan(uid, profile)
         } else {
             OwnerScope::All(uid)
         },
@@ -173,14 +197,29 @@ fn scan_native(
     )
 }
 #[derive(Clone, Copy)]
-enum OwnerScope {
+enum OwnerScope<'a> {
+    Orphan(u32, &'a str),
     All(u32),
     Selected(u32),
 }
-impl OwnerScope {
+impl OwnerScope<'_> {
+    fn different_legacy_profile(self, args: &[OsString]) -> bool {
+        let Self::Orphan(_, target) = self else {
+            return false;
+        };
+        let [_, flag, name, command, verb] = args else {
+            return false;
+        };
+        flag == "--profile"
+            && command == "daemon"
+            && verb == "serve"
+            && name.to_str().is_some_and(|s| {
+                !s.is_empty() && !s.starts_with('-') && !s.contains('/') && s != target
+            })
+    }
     fn uid(self) -> u32 {
         match self {
-            Self::All(uid) | Self::Selected(uid) => uid,
+            Self::All(uid) | Self::Selected(uid) | Self::Orphan(uid, _) => uid,
         }
     }
 }
@@ -192,7 +231,7 @@ fn potential_candidate(args: &[OsString]) -> bool {
         || (args.iter().skip(1).any(|a| a == "daemon") && args.iter().skip(1).any(|a| a == "serve"))
 }
 fn scan_staged(
-    scope: OwnerScope,
+    scope: OwnerScope<'_>,
     referenced: &[ProcessId],
     deadline: Instant,
     mut enumerate: impl FnMut() -> Result<Vec<ProcessId>, RuntimeError>,
@@ -378,7 +417,7 @@ fn scan_staged(
 }
 #[allow(clippy::too_many_arguments)]
 fn inspect_pid(
-    scope: OwnerScope,
+    scope: OwnerScope<'_>,
     referenced: &[ProcessId],
     deadline: Instant,
     pid: ProcessId,
@@ -444,7 +483,9 @@ fn inspect_pid(
     }
     owners.push((pid, observed_uid));
     observations.push((identity.clone(), argument_digest(&args)));
-    if potential_candidate(&args) || referenced.contains(&pid) {
+    if referenced.contains(&pid)
+        || (potential_candidate(&args) && !scope.different_legacy_profile(&args))
+    {
         let (process, full_args) = match full(pid) {
             Ok(pair) => pair,
             Err(error @ RuntimeError::Unavailable(reason))
@@ -959,6 +1000,34 @@ mod tests {
             pid_namespace: p.pid_namespace,
             mount_namespace: p.mount_namespace,
         }
+    }
+    #[test]
+    fn only_orphan_review_excludes_a_different_explicit_legacy_profile_before_exe_read() {
+        let p = process();
+        let run = |scope, name: &str, referenced: &[ProcessId]| {
+            let args = vec![
+                "old".into(),
+                "--profile".into(),
+                name.into(),
+                "daemon".into(),
+                "serve".into(),
+            ];
+            scan_staged(
+                scope,
+                referenced,
+                deadline(),
+                || Ok(vec![p.pid]),
+                |_| Ok(p.uid),
+                |_| Ok((relevance_of(&p), args.clone())),
+                |_| Err(RuntimeError::Unavailable("deleted native executable")),
+            )
+        };
+        let scope = OwnerScope::Orphan(p.uid, "target");
+        assert!(run(scope, "other", &[]).unwrap().candidates.is_empty());
+        assert!(run(scope, "target", &[]).is_err());
+        assert!(run(scope, "", &[]).is_err());
+        assert!(run(scope, "other", &[p.pid]).is_err());
+        assert!(run(OwnerScope::All(p.uid), "other", &[]).is_err());
     }
     #[test]
     fn unrelated_relevance_never_needs_executable_but_candidates_and_recorded_targets_do() {

@@ -88,6 +88,24 @@ jobs:
         with:
           toolchain: "1.89.0"
       - run: make test-integration
+      - name: Verify orphan recovery on a disposable native Linux runner
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra budget <<< "$BUILD_CAMPAIGN_ARGS"
+          run_recovery() {
+            python3 -B scripts/build-campaign.py run "${budget[@]}" -- cargo test --locked \
+              -p chanvoy --test daemon_recovery "$1" -- --ignored --color never --test-threads=1 | tee "$RUNNER_TEMP/$1.log"
+            grep -F "test result: ok. $2 passed;" "$RUNNER_TEMP/$1.log"
+          }
+          run_recovery native_orphan 2
+          # Only the legacy socket directory may be on tmpfs. Keep lifecycle
+          # authority in the runner account home and executables off /dev/shm.
+          TMPDIR="$(mktemp -d /dev/shm/chanvoy.XXXXXXXX)"
+          export TMPDIR
+          trap 'rmdir "$TMPDIR"' EXIT
+          run_recovery native_orphan_recovery_quarantines 1
   shipping_x86_qualification:
     name: Optimized native x86 qualification
     runs-on: ubuntu-22.04

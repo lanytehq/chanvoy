@@ -103,6 +103,43 @@ Changing a CLI binary does not upgrade an already-running daemon. Plan migration
 per profile, including long-lived and temporarily unreachable seats. An install
 or a version match is not evidence of a completed restart.
 
+## Recover an orphaned legacy socket
+
+After a Linux binary upgrade, a daemon may still be running the old executable.
+A `process-executable: deleted` refusal means the CLI could not verify that
+process. Keep the socket in place while the process is live. Before upgrading,
+finish active waits and stop the old daemon while its binary is still installed.
+
+If the old process has **already exited**, its PID file is missing, and a
+leftover socket blocks startup, pause all launchers for that profile. Use
+the original account, configuration and runtime directories on the native
+host. Supply the exact profile name on the command line.
+
+```sh
+chanvoy --profile <name> daemon recover-orphan --json
+```
+
+On success, `quarantined_socket` names the preserved socket in its original
+directory under a unique `.chanvoy-orphan-*` name. Then run
+
+```sh
+chanvoy --profile <name> daemon start
+chanvoy --profile <name> daemon status
+```
+
+Recovery requires an owned private socket and directory, no current or
+legacy PID file, no pending bootstrap, no managed record, and exclusive
+lifecycle locks. The command checks process inventory, requires a refused
+connection and checks the kernel socket table. It rechecks the socket
+identity before moving it. No process receives a signal or shutdown request.
+A missing socket needs no recovery.
+
+If any check is inconclusive, inspect the reported prerequisite on the
+native host. Do not delete runtime state or run concurrent legacy launchers.
+Legacy writers do not share the managed lock. If the command reports an
+uncertain move, inspect both the original path and the quarantine directory
+entries before attempting another operation.
+
 ## Runtime-control observations
 
 Native managed lifecycle (`runtime_observation_v1` / `runtime_retire_v1`) binds
