@@ -479,3 +479,75 @@ async fn wait_skew_legacy_rpc_new_daemon_remains_compatible() {
     assert!(response.result.is_none());
     assert!(stop_daemon_cleanly(&env, daemon).await);
 }
+
+#[tokio::test]
+#[ignore = "integration: real daemon and synthetic channel history"]
+async fn anchored_wait_ignores_context_root_but_accepts_a_new_peer_reply() {
+    use wiremock::{
+        matchers::{method, path},
+        Mock, ResponseTemplate,
+    };
+    for peer_reply in [false, true] {
+        let env = TestEnv::new(if peer_reply {
+            "peer-thread"
+        } else {
+            "own-thread"
+        })
+        .await;
+        env.write_default_profile("agent-bravo-devlead", "org-lanytehq");
+        env.mock_baseline("bot-id", "agent-bravo-devlead", "team-id-456")
+            .await;
+        env.mock_channel_lookup("updates", "channel-id").await;
+        env.mock_post_lookup("anchor", "channel-id", true).await;
+        env.mock_user_lookup("peer", "peer-user").await;
+        env.mock_user_lookup("bot-id", "agent-bravo-devlead").await;
+        let route = || Mock::given(method("GET")).and(path("/api/v4/channels/channel-id/posts"));
+        let author = if peer_reply { "peer" } else { "bot-id" };
+        let body = json!({
+            "order": ["reply"],
+            "posts": {
+                "old-root": {
+                    "id": "old-root", "user_id": "peer", "channel_id": "channel-id",
+                    "message": "earlier", "create_at": 100, "root_id": ""
+                },
+                "reply": {
+                    "id": "reply", "user_id": author, "channel_id": "channel-id",
+                    "message": "new", "create_at": 300, "root_id": "old-root"
+                }
+            }
+        });
+        route()
+            .and(wiremock::matchers::query_param("after", "anchor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&env.mock)
+            .await;
+        route()
+            .and(wiremock::matchers::query_param("after", "reply"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"order":[], "posts":{}})))
+            .mount(&env.mock)
+            .await;
+        let daemon = spawn_daemon(&env).await;
+        let out = run_chanvoy(
+            &env,
+            &[
+                "--json",
+                "wait",
+                "updates",
+                "--after",
+                "anchor",
+                "--timeout",
+                "1s",
+            ],
+        )
+        .await;
+        assert!(stop_daemon_cleanly(&env, daemon).await);
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        if peer_reply {
+            assert_eq!(out.status.code(), Some(0), "{value}");
+            assert_eq!(value["messages"][0]["id"], "reply");
+        } else {
+            assert_eq!(out.status.code(), Some(1), "{value}");
+            assert_eq!(value["timeout"], true);
+        }
+    }
+}

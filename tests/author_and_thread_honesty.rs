@@ -1038,3 +1038,61 @@ fn a_message_without_a_thread_root_still_deserializes() {
         "an absent thread root reads as empty, meaning unknown"
     );
 }
+
+#[tokio::test]
+async fn after_cursor_paginates_by_ordered_replies_only() {
+    use wiremock::matchers::query_param;
+
+    for count in [199, 200] {
+        let server = MockServer::start().await;
+        mount_user(&server, "author", "peer").await;
+        let client = build_client(&server.uri());
+        let page = |index: &str| {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v4/channels/{CHANNEL_ID}/posts")))
+                .and(query_param("after", "anchor"))
+                .and(query_param("page", index))
+                .and(query_param("per_page", "200"))
+        };
+        let mut posts = BTreeMap::new();
+        posts.insert(ROOT_ID.to_string(), wire_post(ROOT_ID, "context", 1, ""));
+        let order: Vec<_> = (0..count).map(|i| format!("reply-{i}")).collect();
+        for (i, id) in order.iter().enumerate() {
+            posts.insert(id.clone(), wire_post(id, "author", i as i64 + 2, ROOT_ID));
+        }
+        page("0")
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"order":order,"posts":posts})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        if count == 200 {
+            page("1")
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "order":["next"], "posts":{"next":wire_post("next","author",300,ROOT_ID)}
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        let messages = client
+            .posts_after_by_channel_id(CHANNEL_ID, "anchor")
+            .await
+            .unwrap();
+        let mut expected = order;
+        if count == 200 {
+            expected.push("next".to_string());
+        }
+        assert_eq!(
+            messages.iter().map(|m| &m.id).collect::<Vec<_>>(),
+            expected.iter().collect::<Vec<_>>()
+        );
+        assert!(!server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.url.path() == "/api/v4/users/context"));
+    }
+}
