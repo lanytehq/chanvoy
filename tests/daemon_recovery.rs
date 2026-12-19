@@ -704,3 +704,56 @@ async fn native_orphan_recovery_quarantines_only_after_listener_and_lease_releas
     assert!(!socket.exists());
     let _replacement = UnixListener::bind(&socket).unwrap();
 }
+
+// Use only a private copy of the test binary. The daemon has its own isolated
+// config and runtime, so only inventory can associate it with a stale socket.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "native Linux process inventory and disposable lifecycle home required"]
+async fn native_orphan_distinguishes_profiles_after_binary_replacement() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    use std::process::Stdio;
+
+    let live = TestEnv::new("orphan-live").await;
+    let provider = SyntheticProvider::new().await;
+    provider.mount(&live);
+    let image = live.chanvoy_config_dir().join("chanvoy");
+    std::fs::copy(common::CHANVOY_BIN, &image).unwrap();
+    let mut cmd = tokio::process::Command::new(&image); // process-tool-guard: allow private copy of CARGO_BIN_EXE_chanvoy
+    let mut child = cmd
+        .env_clear()
+        .env("CHANVOY_CONFIG_DIR", live.chanvoy_config_dir())
+        .env("CHANVOY_RUNTIME_DIR", live.chanvoy_runtime_dir())
+        .env(&live.token_env_name, &live.token_value)
+        .args(["--profile", &live.profile_name, "daemon", "serve"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(common::SPAWN_READY_TIMEOUT, async {
+        while !common::daemon_serving(&live).await {
+            assert!(child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("private daemon readiness");
+    std::fs::remove_file(&image).unwrap();
+    let exe = std::fs::read_link(format!("/proc/{}/exe", child.id().unwrap())).unwrap();
+    assert!(exe.as_os_str().as_encoded_bytes().ends_with(b" (deleted)"));
+
+    for name in ["orphan-live", "orphan-other"] {
+        let target = TestEnv::new(name).await;
+        provider.mount(&target);
+        let socket = target.socket_path();
+        drop(UnixListener::bind(&socket).unwrap());
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let out = run_chanvoy(&target, &["daemon", "recover-orphan"]).await;
+        let same = name == live.profile_name;
+        assert_eq!(out.status.success(), !same, "{out:?}");
+        assert_eq!(socket.exists(), same);
+        assert!(child.try_wait().unwrap().is_none());
+    }
+    common::kill_daemon(child).await;
+}
