@@ -135,8 +135,12 @@ can still be degraded if the identity probe was inconclusive.
 An armed inbox wait checks DM history again after WebSocket authentication.
 While listening it checks local observation readiness every 30 seconds.
 Two consecutive failed checks end the wait with a provider failure. These
-checks make no network requests. A transient peer lookup failure also reports
-a retryable provider error. Keep the last confirmed inbox cursor and re-arm
+checks make no network requests.
+
+After looking up new DM participants, the wait checks queued messages again.
+If the queue overflowed or another unknown conversation arrived during the
+lookup, the wait reports a retryable provider error. A transient lookup
+failure also allows retry. Keep the last confirmed inbox cursor and re-arm
 with `--after` and backoff once observation recovers.
 
 `auto-setup` preserves a responsive daemon, including its active waits.
