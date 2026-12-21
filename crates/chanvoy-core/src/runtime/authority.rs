@@ -97,7 +97,7 @@ impl RuntimeAuthority {
     }
 
     #[cfg(test)]
-    fn open_for_test(canonical_home: PathBuf) -> Self {
+    pub(super) fn open_for_test(canonical_home: PathBuf) -> Self {
         let account = NativeAccount::resolve().unwrap();
         let uid = account.uid();
         let home = PrivateDirectory::open_native_home(&canonical_home, uid).unwrap();

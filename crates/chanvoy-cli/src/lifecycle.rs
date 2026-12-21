@@ -650,7 +650,7 @@ impl ExitWatch {
     }
 }
 
-const PIDLESS_SOCKET: &str = "socket exists without a regular readable pid file; state retained";
+const PIDLESS_SOCKET: &str = "socket exists without a regular readable pid file; state retained. For an abandoned legacy socket, use chanvoy --profile <name> daemon recover-orphan";
 
 /// A pid file whose mtime precedes the observed process start by more than
 /// this cannot describe that process: a daemon writes its pid file after it
