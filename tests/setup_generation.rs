@@ -902,3 +902,17 @@ async fn positive_bot_drift_with_mismatch_keeps_identity_refresh_precedence() {
         .iter()
         .any(|method| method == "shutdown"));
 }
+
+#[tokio::test]
+async fn auto_setup_warns_once_and_reuses_despite_an_unrelated_syntax_error() {
+    let env = environment("setup-isolation").await;
+    let _server = fixture(&env, cli_pin(&env).await, false, false);
+    std::fs::write(env.profile_path().with_file_name("other.toml"), "name = [").unwrap();
+    let output = run_chanvoy(&env, &["--json", "auto-setup"]).await;
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{err}");
+    assert_eq!(err.matches("WARN").count(), 1);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["generation_match"], true);
+    assert_eq!(report["profile_warnings"].as_array().unwrap().len(), 1);
+}

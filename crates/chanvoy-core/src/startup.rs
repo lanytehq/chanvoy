@@ -78,9 +78,10 @@ pub fn classify_core_error(error: &CoreError) -> Outcome {
         }
         CoreError::Http(error) if error.is_timeout() => Outcome::Timeout,
         CoreError::Http(error) if error.is_connect() => Outcome::ConnectFailure,
-        CoreError::MissingCredential(_) | CoreError::MissingEnvFile | CoreError::TomlDe(_) => {
-            Outcome::InvalidInput
-        }
+        CoreError::MissingCredential(_)
+        | CoreError::MissingEnvFile
+        | CoreError::InvalidProfile(_)
+        | CoreError::TomlDe(_) => Outcome::InvalidInput,
         _ => Outcome::OtherError,
     }
 }

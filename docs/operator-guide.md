@@ -292,6 +292,42 @@ insufficient proof. After a separately confirmed start, verify the explicit-prof
 CLI/daemon dual pin and observation readiness. A start command's exit 0 alone
 does not attest replacement or an observation-ready wait.
 
+## Check profiles before upgrading
+
+Run `chanvoy profile validate --all` before starting a daemon with an
+existing profile. To check a single file after writing it, run
+`chanvoy --json profile validate /path/to/example.toml`. Validation reads
+local configuration only. It exits nonzero if a file fails and never
+contacts the server or checks a token.
+
+- Set `team_name` to the intended Mattermost team slug in each existing
+  profile. Older files that relied on an implicit team now fail. New
+  profiles created through the CLI continue to record the chosen team.
+- Supply `env_name` with the **name** of the credential variable. Keep
+  the token itself out of TOML. The legacy `token_env` alias still works.
+  File-based credentials also require `env_file`.
+- Keep the profile name aligned with the filename. For example,
+  `example.toml` selects `--profile example`. When a missing name
+  matches a configured bot username, the CLI suggests the matching
+  profile names and leaves the choice to you.
+- `--all` checks the platform profile directory and the conventional
+  `~/.config/lanytehq/chanvoy/profiles` directory when distinct.
+  `CHANVOY_CONFIG_DIR` limits the scan to its own `profiles` directory.
+
+A bad file produces a warning with its path and a diagnostic. Other
+profiles stay usable. Selecting the invalid profile fails, including
+through the environment or active marker. Repair it before repeating
+`auto-setup`. Run `doctor` to see invalid files as failures.
+
+The `version` command skips profile discovery so binary identification
+remains available even when the configuration directory is unreadable.
+With `--json`, a warning appears as a single JSON line on stderr with
+`level` set to `WARN` and a `profile_warnings` array of objects containing
+`path` and `error`. Object responses and follow events also include that
+array when warnings exist. Top-level arrays keep their shape. For a
+dedicated machine check, `profile validate` always includes the array
+in its JSON report, even when empty.
+
 ## Profile and Team Naming Convention
 
 Chanvoy profile names and Mattermost team names follow a portable convention that lets `auto-setup` and the resolver work without operator intervention:

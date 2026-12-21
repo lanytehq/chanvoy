@@ -76,6 +76,7 @@ pub unsafe fn prepare_process_entry() -> Result<PreparedInvocation, CliError> {
                 .profile
                 .clone()
                 .ok_or_else(|| refusal("managed child requires explicit profile"))?;
+            chanvoy_core::validate_profile_name(&profile)?;
             let parse = |text: &str| serde_json::Value::String(text.to_owned());
             let namespace =
                 serde_json::from_value(parse(args.runtime_namespace.as_deref().unwrap()))
