@@ -7,8 +7,10 @@ use std::io::{ErrorKind, IsTerminal, Read, Write};
 mod daemon_assessment;
 mod generation;
 mod lifecycle;
+mod profile_diagnostics;
 use chanvoy_core::recovery::DaemonDisposition;
 use chanvoy_core::startup::{self, Outcome as StartupOutcome, Phase as StartupPhase};
+use profile_diagnostics::check_target;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -22,24 +24,24 @@ use chanvoy_core::{
     check_search_operator_conflicts, classify_wait_dm_username, clock_check_from_observation,
     current_ws_observation_degraded, doctor_exit_code, format_basic as format_host_basic,
     format_extended as format_host_extended, host_generation_match, is_mattermost_post_id,
-    list_profiles, load_active_profile, load_profile, load_token,
-    observe_native_runtime_diagnostics, parse_after_channel_flag, parse_qualified_wait_selector,
-    parse_time_window, pid_path_for_profile, provider_status_class, refuse_inbox_after,
-    resolve_host_build_info, socket_path_for_profile, store_active_profile, store_profile,
-    validate_wait_channels_params, AckResult, AttentionListResult, AttentionShowResult,
-    AttentionSource, CapabilityClass, Channel, ChanvoyScopes, CheckResult, CheckVerdict,
-    ClockCheck, CredentialMode, DaemonHealthState, DaemonStatus, DmConversation, Identity,
-    LegacyChannel, MattermostClient, Message, NativeRuntimeDiagnostics, Notification, PinResult,
-    PostReceipt, Profile, ProfileStatus, Provider, ReactionResult, SearchResult, SeedCursorsResult,
-    SeededChannelOutcome, SocketAccessStatus, TimeWindowDefaultUnit, UnpinResult,
-    UnreadNotifications, WaitChannelArm, WaitChannelSelector, WaitChannelV3Params,
-    WaitChannelsParams, WaitChannelsResult, WaitDmFollowV2Params, WaitDmV1Params, WaitDmV1Result,
-    WaitFollowEvent, WaitFollowEventKind, WaitFollowMode, WaitFollowV1Params, WaitFollowV2Params,
-    WaitInboxFollowEvent, WaitInboxFollowV2Event, WaitInboxFollowV2Params, WaitInboxV1Params,
-    WaitInboxV1Result, WaitResult, WsConnectionState, NOT_A_WAITABLE_PEER,
-    POST_ID_NOT_INBOX_CURSOR, RPC_WAIT_ALREADY_ACTIVE, RPC_WAIT_CONFLICT_CHANGED,
-    RPC_WAIT_REPLACED, RPC_WAIT_REPLACE_UNCONFIRMED, WAIT_CHANNELS_MAX_ARMS,
-    WAIT_CHANNELS_MIN_ARMS, WAIT_DM_HELP, WAIT_FOLLOW_COALESCE_MS_MAX, WAIT_INBOX_HELP,
+    load_active_profile, load_profile, load_token, observe_native_runtime_diagnostics,
+    parse_after_channel_flag, parse_qualified_wait_selector, parse_time_window,
+    pid_path_for_profile, provider_status_class, refuse_inbox_after, resolve_host_build_info,
+    socket_path_for_profile, store_active_profile, store_profile, validate_wait_channels_params,
+    AckResult, AttentionListResult, AttentionShowResult, AttentionSource, CapabilityClass, Channel,
+    ChanvoyScopes, CheckResult, CheckVerdict, ClockCheck, CredentialMode, DaemonHealthState,
+    DaemonStatus, DmConversation, Identity, LegacyChannel, MattermostClient, Message,
+    NativeRuntimeDiagnostics, Notification, PinResult, PostReceipt, Profile, ProfileInventory,
+    ProfileStatus, Provider, ReactionResult, SearchResult, SeedCursorsResult, SeededChannelOutcome,
+    SocketAccessStatus, TimeWindowDefaultUnit, UnpinResult, UnreadNotifications, WaitChannelArm,
+    WaitChannelSelector, WaitChannelV3Params, WaitChannelsParams, WaitChannelsResult,
+    WaitDmFollowV2Params, WaitDmV1Params, WaitDmV1Result, WaitFollowEvent, WaitFollowEventKind,
+    WaitFollowMode, WaitFollowV1Params, WaitFollowV2Params, WaitInboxFollowEvent,
+    WaitInboxFollowV2Event, WaitInboxFollowV2Params, WaitInboxV1Params, WaitInboxV1Result,
+    WaitResult, WsConnectionState, NOT_A_WAITABLE_PEER, POST_ID_NOT_INBOX_CURSOR,
+    RPC_WAIT_ALREADY_ACTIVE, RPC_WAIT_CONFLICT_CHANGED, RPC_WAIT_REPLACED,
+    RPC_WAIT_REPLACE_UNCONFIRMED, WAIT_CHANNELS_MAX_ARMS, WAIT_CHANNELS_MIN_ARMS, WAIT_DM_HELP,
+    WAIT_FOLLOW_COALESCE_MS_MAX, WAIT_INBOX_HELP,
 };
 use chanvoy_daemon::{daemon_client, ping, start, status, DaemonError};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -385,6 +387,13 @@ struct ManagedServeArgs {
 
 #[derive(Debug, Subcommand)]
 enum ProfileCommand {
+    /// Check a profile file or all configured directories without contacting the server.
+    Validate {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        all: bool,
+    },
     List,
     Active,
     Create(ProfileCreateArgs),
@@ -861,11 +870,7 @@ fn version_probe_profile(explicit: Option<&str>) -> Option<String> {
             return Some(trimmed.to_string());
         }
     }
-    let path = chanvoy_core::active_profile_path();
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    load_active_profile().ok().flatten()
 }
 
 /// Whether this process environment may restart the live daemon for `profile`.
@@ -1100,7 +1105,7 @@ async fn handle_version(
             });
             println!(
                 "{}",
-                serde_json::to_string_pretty(&value)
+                profile_diagnostics::pretty(&value)
                     .map_err(|e| CliError::Bootstrap(e.to_string()))?
             );
         } else {
@@ -1111,7 +1116,8 @@ async fn handle_version(
 
     // PER-038A: best-effort daemon pin. Never fail version on daemon down —
     // the CLI pin alone is still useful; absence is reported honestly.
-    let probe_profile = version_probe_profile(profile_flag);
+    let probe_profile = version_probe_profile(profile_flag)
+        .filter(|n| chanvoy_core::validate_profile_name(n).is_ok());
     let (daemon_info, daemon_profile, daemon_error, daemon_username) =
         match probe_profile.as_deref() {
             Some(profile) => match status(profile).await {
@@ -1182,7 +1188,7 @@ async fn handle_version(
         }
         println!(
             "{}",
-            serde_json::to_string_pretty(&value).map_err(|e| CliError::Bootstrap(e.to_string()))?
+            profile_diagnostics::pretty(&value).map_err(|e| CliError::Bootstrap(e.to_string()))?
         );
         return Ok(());
     }
@@ -1276,13 +1282,39 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
     if let CommandSet::Version(args) = cli.command {
         return handle_version(cli.json, cli.profile.as_deref(), args).await;
     }
+    if let CommandSet::Profile(ProfileCommand::Validate { path, .. }) = &cli.command {
+        return profile_diagnostics::validate(cli.json, path.as_deref());
+    }
+    let inventory = chanvoy_core::scan_profiles(&chanvoy_core::default_profile_dir())?;
+    let warnings: Vec<_> = inventory.invalid.iter().map(|(_, w)| w.clone()).collect();
+    profile_diagnostics::report(cli.json, &warnings);
+    let json = cli.json;
+    profile_diagnostics::WARNINGS
+        .scope(warnings, async {
+            let result = dispatch(cli, &inventory).await;
+            if let (true, Err(CliError::Core(chanvoy_core::CoreError::InvalidProfile(item)))) =
+                (json, &result)
+            {
+                println!(
+                    "{}",
+                    profile_diagnostics::pretty(
+                        &serde_json::json!({"error":"invalid_profile", "message":item.to_string()})
+                    )?
+                );
+            }
+            result
+        })
+        .await
+}
+
+async fn dispatch(cli: Cli, inventory: &ProfileInventory) -> Result<(), CliError> {
     // auto-setup is the bootstrap / repair surface and must not depend on resolving
     // an existing persisted profile — a malformed unrelated profile would otherwise
     // block the very path meant to fix it. Dispatch before resolve_profile_name.
     // The --profile flag (cli.profile) acts as an explicit name override for
     // auto-setup; it is NOT resolved against the persisted profile set.
     if let CommandSet::AutoSetup(args) = cli.command {
-        return handle_auto_setup(cli.json, cli.profile.as_deref(), args).await;
+        return handle_auto_setup(cli.json, cli.profile.as_deref(), args, inventory).await;
     }
     // PER-012 secrev follow-up: profile-management verbs operate on
     // profile storage directly and do not need a resolved target — and
@@ -1293,7 +1325,7 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
     // `CannotResolve` before the command surface even ran. Dispatch
     // them before the resolver, like `auto-setup`.
     if let CommandSet::Profile(command) = cli.command {
-        return handle_profile(cli.json, command).await;
+        return handle_profile(cli.json, command, inventory).await;
     }
     // Side-effecting verbs that could disrupt another operator's daemon
     // on a shared dev machine resolve via explicit sources only.
@@ -1329,7 +1361,40 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
         ) => chanvoy_core::FallbackPolicy::ExplicitOnly,
         _ => chanvoy_core::FallbackPolicy::AllowReadFallbacks,
     };
-    let profile = resolve_profile_name(cli.profile.as_deref(), policy)?;
+    let profile = match resolve_profile_name(cli.profile.as_deref(), policy, inventory) {
+        // A failed selection never armed a wait. Exit 1 denotes a clean timeout.
+        Err(err) if matches!(cli.command, CommandSet::Wait(_)) => {
+            let CommandSet::Wait(args) = &cli.command else {
+                unreachable!()
+            };
+            return exit_wait_hard(
+                cli.json,
+                args.channel.as_deref().unwrap_or_default(),
+                "input",
+                false,
+                &err.to_string(),
+            );
+        }
+        Err(err)
+            if matches!(cli.command, CommandSet::Doctor(_)) && !inventory.invalid.is_empty() =>
+        {
+            if cli.json {
+                println!(
+                    "{}",
+                    profile_diagnostics::pretty(
+                        &serde_json::json!({"profiles":"FAIL","exit_code":2})
+                    )?
+                );
+            } else {
+                for (_, w) in &inventory.invalid {
+                    println!("FAIL {w}");
+                }
+            }
+            eprintln!("Error: {err}");
+            process::exit(2);
+        }
+        other => other?,
+    };
     match cli.command {
         CommandSet::Version(_) | CommandSet::AutoSetup(_) | CommandSet::Profile(_) => {
             unreachable!("dispatched above")
@@ -1591,7 +1656,7 @@ async fn execute(cli: Cli) -> Result<(), CliError> {
                 .await?;
             print_json_or_text(cli.json, &result, &render_attention_show_text(&result))
         }
-        CommandSet::Doctor(args) => handle_doctor(&profile, cli.json, args).await,
+        CommandSet::Doctor(args) => handle_doctor(&profile, cli.json, args, inventory).await,
     }
 }
 
@@ -2640,12 +2705,14 @@ impl FollowSink {
     fn emit_json<T: serde::Serialize>(&mut self, event: &T) -> Result<(), std::io::Error> {
         match self {
             Self::File(file) => {
-                serde_json::to_writer(&mut *file, event).map_err(std::io::Error::other)?;
+                profile_diagnostics::write_event(&mut *file, event)
+                    .map_err(std::io::Error::other)?;
                 file.write_all(b"\n")?;
                 file.flush()
             }
             Self::Stdout(stdout) => {
-                serde_json::to_writer(&mut *stdout, event).map_err(std::io::Error::other)?;
+                profile_diagnostics::write_event(&mut *stdout, event)
+                    .map_err(std::io::Error::other)?;
                 stdout.write_all(b"\n")?;
                 stdout.flush()
             }
@@ -3096,7 +3163,7 @@ fn classify_fan_in_error(
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
+                    profile_diagnostics::pretty(&serde_json::json!({
                         "mode": WaitChannelsResult::MODE_FAN_IN,
                         "timeout": true,
                         "timeout_secs": timeout_secs,
@@ -3170,7 +3237,7 @@ fn exit_fan_in_hard(
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            profile_diagnostics::pretty(&serde_json::json!({
                 "timeout": false,
                 "mode": WaitChannelsResult::MODE_FAN_IN,
                 "error_class": error_class,
@@ -3203,7 +3270,7 @@ fn classify_wait_error(
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
+                    profile_diagnostics::pretty(&serde_json::json!({
                         "timeout": true,
                         "channel": channel,
                         "message": message
@@ -3321,7 +3388,7 @@ fn exit_wait_ownership(
         }
         println!(
             "{}",
-            serde_json::to_string_pretty(&payload)
+            profile_diagnostics::pretty(&payload)
                 .unwrap_or_else(|_| format!(r#"{{"timeout":false,"message":{message:?}}}"#))
         );
     } else {
@@ -3340,7 +3407,7 @@ fn exit_wait_hard(
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            profile_diagnostics::pretty(&serde_json::json!({
                 "timeout": false,
                 "channel": channel,
                 "error_class": error_class,
@@ -3429,7 +3496,7 @@ async fn handle_daemon(profile: &str, json: bool, command: DaemonCommand) -> Res
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&report)
+                    profile_diagnostics::pretty(&report)
                         .map_err(|e| CliError::Bootstrap(e.to_string()))?
                 );
             } else if report.ownable {
@@ -3546,7 +3613,7 @@ async fn handle_daemon(profile: &str, json: bool, command: DaemonCommand) -> Res
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(
+                    profile_diagnostics::pretty(
                         &serde_json::json!({"stopped": true, "profile": profile})
                     )?
                 );
@@ -3584,7 +3651,7 @@ async fn handle_daemon(profile: &str, json: bool, command: DaemonCommand) -> Res
                 serde_json::to_value(generation.generation_reason)?,
             );
             if json {
-                println!("{}", serde_json::to_string_pretty(&value)?);
+                println!("{}", profile_diagnostics::pretty(&value)?);
             } else {
                 println!("{}", daemon_status.to_human_string());
                 println!(
@@ -3603,9 +3670,14 @@ async fn handle_daemon(profile: &str, json: bool, command: DaemonCommand) -> Res
     }
 }
 
-async fn handle_profile(json: bool, command: ProfileCommand) -> Result<(), CliError> {
+async fn handle_profile(
+    json: bool,
+    command: ProfileCommand,
+    inventory: &ProfileInventory,
+) -> Result<(), CliError> {
     match command {
-        ProfileCommand::List => print_value(json, &list_profiles()?),
+        ProfileCommand::Validate { .. } => unreachable!("handled before discovery"),
+        ProfileCommand::List => print_value(json, &inventory.profiles),
         ProfileCommand::Active => {
             // PER-012: display the marker file's contents directly. The
             // pre-PER-012 shortcut of falling back to the resolver-derived
@@ -3618,7 +3690,7 @@ async fn handle_profile(json: bool, command: ProfileCommand) -> Result<(), CliEr
             if json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({ "active_profile": active }))?
+                    profile_diagnostics::pretty(&serde_json::json!({ "active_profile": active }))?
                 );
             } else {
                 match active {
@@ -3630,13 +3702,18 @@ async fn handle_profile(json: bool, command: ProfileCommand) -> Result<(), CliEr
         }
         ProfileCommand::Create(args) => {
             let profile = profile_from_create_args(&args);
+            check_target(inventory, &profile.name, false)?;
             store_profile_and_maybe_activate(json, &profile, args.activate)
         }
         ProfileCommand::CreateFromEnv(args) => {
             let profile = profile_from_env_args(&args).await?;
+            check_target(inventory, &profile.name, false)?;
             store_profile_and_maybe_activate(json, &profile, args.activate)
         }
-        ProfileCommand::Show(args) => handle_profile_show(json, &args.name),
+        ProfileCommand::Show(args) => {
+            check_target(inventory, &args.name, true)?;
+            handle_profile_show(json, &args.name)
+        }
     }
 }
 
@@ -3655,7 +3732,7 @@ fn handle_profile_show(json: bool, name: &str) -> Result<(), CliError> {
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            profile_diagnostics::pretty(&serde_json::json!({
                 "name": profile.name,
                 "role": profile.role,
                 "scope": profile.scope,
@@ -3701,6 +3778,7 @@ async fn handle_auto_setup(
     json: bool,
     profile_override: Option<&str>,
     args: AutoSetupArgs,
+    inventory: &ProfileInventory,
 ) -> Result<(), CliError> {
     let deadline = daemon_assessment::deadline();
     let desired =
@@ -3719,6 +3797,7 @@ async fn handle_auto_setup(
             }
         };
 
+    check_target(inventory, &desired.name, false)?;
     let setup_name = desired.name.clone();
     let existing = match chanvoy_core::load_profile(&desired.name) {
         Ok(existing) => Some(existing),
@@ -4186,7 +4265,7 @@ async fn require_matching_reuse(
                 "observation_ready".into(),
                 serde_json::json!(assessment.observation_ready),
             );
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            println!("{}", profile_diagnostics::pretty(&report)?);
         } else {
             let label = if generation.generation_match == Some(false) {
                 "generation mismatch"
@@ -4309,7 +4388,7 @@ fn print_auto_setup_failure(
             .unwrap()
             .clone(),
         );
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", profile_diagnostics::pretty(&report)?);
     } else {
         eprintln!("{}: {code}: {message}", disposition.label());
     }
@@ -4336,7 +4415,7 @@ fn print_identity_drift_error(
                 "drift": diff,
                 "recovery": "resolve the mismatch (correct the env, or rename/remove the persisted profile), then re-run auto-setup",
             }).as_object().unwrap().clone());
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", profile_diagnostics::pretty(&report)?);
     } else {
         eprintln!("identity_drift: persisted profile identity does not match env-derived identity");
         for field in diff {
@@ -4584,7 +4663,7 @@ fn print_start_assessment(
     receipt["daemon_disposition"] = serde_json::to_value(assessment.disposition)?;
     receipt["observation_ready"] = serde_json::to_value(assessment.observation_ready)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        println!("{}", profile_diagnostics::pretty(&receipt)?);
     } else {
         println!(
             "daemon {action} for profile {}: {}; observation_ready={}",
@@ -4627,7 +4706,7 @@ fn print_restart_assessment(
     receipt["completion_only"] = serde_json::Value::Bool(false);
     receipt["generation"] = serde_json::to_value(&generation)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        println!("{}", profile_diagnostics::pretty(&receipt)?);
     } else {
         let action = if cycled { "restarted" } else { "started" };
         println!(
@@ -4668,7 +4747,7 @@ fn print_restart_completion_only(
     receipt["completion_only"] = serde_json::Value::Bool(true);
     receipt["generation"] = serde_json::to_value(&generation)?;
     if json {
-        println!("{}", serde_json::to_string_pretty(&receipt)?);
+        println!("{}", profile_diagnostics::pretty(&receipt)?);
     } else {
         println!(
             "daemon retirement completed for profile {} without launching a successor (cycled=false)",
@@ -4687,7 +4766,7 @@ fn print_start_failure(
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            profile_diagnostics::pretty(&serde_json::json!({
                 "profile_name":profile.name,"daemon_disposition":disposition,"observation_ready":null,"error":match error { CliError::Core(core) => doctor_provider_error_summary(core).1, _ => error.to_string() }
             }))?
         );
@@ -5939,7 +6018,7 @@ fn print_preserved_setup(
 
 fn print_auto_setup_report(json: bool, report: &AutoSetupReport) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(report)?);
+        println!("{}", profile_diagnostics::pretty(report)?);
         return Ok(());
     }
     // Short status lines first (narrow-terminal friendly per A5 / entarch #7).
@@ -6148,15 +6227,35 @@ fn truncate(s: &str, max: usize) -> &str {
 fn resolve_profile_name(
     profile_flag: Option<&str>,
     policy: chanvoy_core::FallbackPolicy,
+    inventory: &ProfileInventory,
 ) -> Result<String, CliError> {
-    let profiles = list_profiles()?;
-    let profile_names: Vec<String> = profiles.iter().map(|p| p.name.clone()).collect();
-    let running = list_running_daemon_profiles(&profiles);
-    let active = load_active_profile()?;
+    // Invalid files still occupy their names, including for daemon ambiguity.
+    let mut profile_names: Vec<_> = inventory
+        .profiles
+        .iter()
+        .map(|p| p.name.clone())
+        .chain(inventory.invalid.iter().map(|(name, _)| name.clone()))
+        .collect();
+    profile_names.sort();
     let env_role = env_var_nonempty("LANYTE_AGENT_ROLE");
     let env_scope = env_var_nonempty("LANYTE_AGENT_SCOPE");
     let env_chanvoy_profile = env_var_nonempty("CHANVOY_PROFILE");
 
+    // Explicit sources must not depend on fallback marker or PID reads.
+    let allow_fallbacks = profile_flag.is_none()
+        && env_chanvoy_profile.is_none()
+        && (env_role.is_none() || env_scope.is_none())
+        && matches!(policy, chanvoy_core::FallbackPolicy::AllowReadFallbacks);
+    let running = if allow_fallbacks {
+        list_running_daemon_profiles(&profile_names)
+    } else {
+        Vec::new()
+    };
+    let active = if allow_fallbacks && running.is_empty() {
+        load_active_profile()?
+    } else {
+        None
+    };
     let inputs = chanvoy_core::ResolverInputs {
         profiles: &profile_names,
         running_daemon_profiles: &running,
@@ -6166,11 +6265,12 @@ fn resolve_profile_name(
         env_chanvoy_profile: env_chanvoy_profile.as_deref(),
     };
 
-    Ok(chanvoy_core::resolve_profile_name(
-        profile_flag,
-        policy,
-        &inputs,
-    )?)
+    if let Some(name) = profile_flag.or(env_chanvoy_profile.as_deref()) {
+        check_target(inventory, name, true)?;
+    }
+    let name = chanvoy_core::resolve_profile_name(profile_flag, policy, &inputs)?;
+    check_target(inventory, &name, false)?;
+    Ok(name)
 }
 
 /// Enumerate profiles whose daemons appear to be running on this
@@ -6179,17 +6279,18 @@ fn resolve_profile_name(
 /// effort observation for the resolver's single-tenant fallback —
 /// stale state surfaces as a downstream RPC error, not silent
 /// mis-attribution.
-fn list_running_daemon_profiles(profiles: &[Profile]) -> Vec<String> {
+fn list_running_daemon_profiles(profiles: &[String]) -> Vec<String> {
     profiles
         .iter()
         .filter(|p| {
-            socket_path_for_profile(&p.name).exists()
-                && pid_path_for_profile(&p.name).exists()
-                && read_daemon_pid_for_force_kill(&p.name)
+            chanvoy_core::validate_profile_name(p).is_ok()
+                && socket_path_for_profile(p).exists()
+                && pid_path_for_profile(p).exists()
+                && read_daemon_pid_for_force_kill(p)
                     .map(is_pid_alive)
                     .unwrap_or(false)
         })
-        .map(|p| p.name.clone())
+        .cloned()
         .collect()
 }
 
@@ -6324,7 +6425,7 @@ fn store_profile_and_maybe_activate(
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            profile_diagnostics::pretty(&serde_json::json!({
                 "path": path,
                 "active": should_activate,
                 "profile": profile.name,
@@ -6346,7 +6447,12 @@ fn store_profile_and_maybe_activate(
 /// Network half uses the profile token via core (works when the daemon is
 /// degraded). Dual pin reuses PER-038A ownership/generation scoring. Never
 /// mutates attention state.
-async fn handle_doctor(profile_name: &str, json: bool, args: DoctorArgs) -> Result<(), CliError> {
+async fn handle_doctor(
+    profile_name: &str,
+    json: bool,
+    args: DoctorArgs,
+    inventory: &ProfileInventory,
+) -> Result<(), CliError> {
     let profile = load_profile(profile_name)?;
     let deadline = daemon_assessment::deadline();
     let mut checks: Vec<CheckVerdict> = Vec::new();
@@ -6796,6 +6902,10 @@ async fn handle_doctor(profile_name: &str, json: bool, args: DoctorArgs) -> Resu
     {
         checks.push(generation_check);
     }
+    if !inventory.invalid.is_empty() {
+        hard_failure = true;
+        checks.push(CheckVerdict::Fail);
+    }
     let exit = doctor_exit_code(&checks, hard_failure);
     let native_runtime = observe_native_runtime_diagnostics(
         profile_name,
@@ -6822,6 +6932,7 @@ async fn handle_doctor(profile_name: &str, json: bool, args: DoctorArgs) -> Resu
             handoff_path.display()
         ));
     }
+    notes.extend(inventory.invalid.iter().map(|(_, w)| format!("FAIL {w}")));
     let report = DoctorReport {
         profile: profile_name.to_string(),
         daemon_disposition,
@@ -6843,7 +6954,7 @@ async fn handle_doctor(profile_name: &str, json: bool, args: DoctorArgs) -> Resu
     };
 
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", profile_diagnostics::pretty(&report)?);
     } else {
         println!("{}", render_doctor_human(&report));
     }
@@ -7212,7 +7323,7 @@ where
     T: serde::Serialize + HumanReadable,
 {
     if json {
-        println!("{}", serde_json::to_string_pretty(value)?);
+        println!("{}", profile_diagnostics::pretty(value)?);
     } else {
         println!("{}", value.to_human_string());
     }
@@ -7221,10 +7332,10 @@ where
 
 fn print_identity(json: bool, identity: &Identity) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(identity)?);
+        println!("{}", profile_diagnostics::pretty(identity)?);
     } else {
         let printable = printable_identity(identity);
-        println!("{}", serde_json::to_string_pretty(&printable)?);
+        println!("{}", profile_diagnostics::pretty(&printable)?);
     }
     Ok(())
 }
@@ -7240,7 +7351,7 @@ fn printable_identity(identity: &Identity) -> serde_json::Value {
 
 fn print_receipt(json: bool, label: &str, receipt: &PostReceipt) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(receipt)?);
+        println!("{}", profile_diagnostics::pretty(receipt)?);
     } else {
         println!("{label}: {}", receipt.id);
     }
@@ -7249,7 +7360,7 @@ fn print_receipt(json: bool, label: &str, receipt: &PostReceipt) -> Result<(), C
 
 fn print_dm_receipt(json: bool, username: &str, receipt: &PostReceipt) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(receipt)?);
+        println!("{}", profile_diagnostics::pretty(receipt)?);
     } else {
         println!("dm sent: {} (to @{})", receipt.id, username);
     }
@@ -7258,7 +7369,7 @@ fn print_dm_receipt(json: bool, username: &str, receipt: &PostReceipt) -> Result
 
 fn print_notify_receipt(json: bool, username: &str, receipt: &PostReceipt) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(receipt)?);
+        println!("{}", profile_diagnostics::pretty(receipt)?);
     } else {
         println!("notified @{}: {}", username, receipt.id);
     }
@@ -7267,7 +7378,7 @@ fn print_notify_receipt(json: bool, username: &str, receipt: &PostReceipt) -> Re
 
 fn print_bool_action(json: bool, value: serde_json::Value, human: &str) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&value)?);
+        println!("{}", profile_diagnostics::pretty(&value)?);
     } else {
         println!("{human}");
     }
@@ -7280,7 +7391,7 @@ fn print_json_or_text<T: serde::Serialize>(
     human: &str,
 ) -> Result<(), CliError> {
     if json {
-        println!("{}", serde_json::to_string_pretty(value)?);
+        println!("{}", profile_diagnostics::pretty(value)?);
     } else {
         println!("{human}");
     }
@@ -7445,7 +7556,7 @@ async fn handle_channels_command(
             // `Vec<Channel>` rendering, which already omits the
             // `last_active` column).
             let legacy: Vec<LegacyChannel> = channels.iter().map(Channel::to_legacy).collect();
-            println!("{}", serde_json::to_string_pretty(&legacy)?);
+            println!("{}", profile_diagnostics::pretty(&legacy)?);
             return Ok(());
         }
         return print_value(false, &channels);
@@ -7464,7 +7575,7 @@ async fn handle_channels_command(
         // path serializes the grouped TeamChannels structure as-is.
         println!(
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({ "teams": groups }))?
+            profile_diagnostics::pretty(&serde_json::json!({ "teams": groups }))?
         );
     } else {
         print!("{}", render_team_channels_human(&groups));
@@ -8644,8 +8755,8 @@ mod tests {
         execute(cli)
             .await
             .expect("profile create must succeed on clean bootstrap (resolver-bypass contract)");
-        let profiles =
-            list_profiles().expect("list_profiles must succeed against the fresh config dir");
+        let profiles = chanvoy_core::list_profiles()
+            .expect("list_profiles must succeed against the fresh config dir");
         let created = profiles
             .iter()
             .find(|p| p.name == "delta-devlead-enacthq")

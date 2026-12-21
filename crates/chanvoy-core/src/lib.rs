@@ -112,7 +112,8 @@ use tokio_tungstenite::{connect_async, tungstenite::Message as WsMessage};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-pub const DEFAULT_TEAM: &str = "org-lanytehq";
+mod profiles;
+pub use profiles::*;
 pub const DEFAULT_NOTIFICATIONS_CHANNEL: &str = "agent-notifications";
 pub const WAIT_POLL_SECONDS: u64 = 2;
 
@@ -144,7 +145,6 @@ pub struct Profile {
     pub scope: String,
     pub provider: Provider,
     pub bot_username: String,
-    #[serde(default = "default_team_name")]
     pub team_name: String,
     pub server_url: String,
     #[serde(alias = "token_env")]
@@ -2029,6 +2029,10 @@ pub enum CoreError {
     },
     #[error("profile {0} not found")]
     ProfileNotFound(String),
+    #[error("{0}")]
+    InvalidProfile(ProfileWarning),
+    #[error("invalid profile name: expected a single nonempty filename component without control characters")]
+    InvalidProfileName,
     /// PER-035: a profile's `reduce.use_profile` names a family profile
     /// that does not exist on disk. Loud failure at daemon start — the
     /// daemon must NOT silently fall back to the bare daemon identity
@@ -2270,26 +2274,6 @@ fn strip_quotes(input: &str) -> &str {
         .unwrap_or(input)
 }
 
-pub fn load_profile(name: &str) -> Result<Profile, CoreError> {
-    let path = default_profile_dir().join(format!("{name}.toml"));
-    // PER-036A / ADR-0016: persisted profile TOML carries identity
-    // (bot_username, team) and the PER-035 reduction policy — agent-critical.
-    // It is a chanvoy-owned config read (the profile dir is chanvoy-created
-    // 0700), so use the tool-owned tier: a symlink to a regular file is
-    // allowed (dotfile/seclusor layouts), but non-regular targets are refused
-    // and the read is bounded before parsing.
-    let contents = match safe_read::read_tool_owned_file(&path, safe_read::DEFAULT_MAX_BYTES) {
-        Ok(contents) => contents,
-        Err(err) if err.is_not_found() => return Err(CoreError::ProfileNotFound(name.to_string())),
-        Err(err) => return Err(err.into()),
-    };
-    let mut profile: Profile = toml::from_str(&contents)?;
-    if profile.name.is_empty() {
-        profile.name = name.to_string();
-    }
-    Ok(profile)
-}
-
 pub fn load_active_profile() -> Result<Option<String>, CoreError> {
     let path = active_profile_path();
     // PER-036A / ADR-0016: the active-profile marker is low-criticality
@@ -2312,6 +2296,7 @@ pub fn load_active_profile() -> Result<Option<String>, CoreError> {
 }
 
 pub fn store_active_profile(name: &str) -> Result<PathBuf, CoreError> {
+    validate_profile_name(name)?;
     let dir = default_chanvoy_config_dir();
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -2322,34 +2307,16 @@ pub fn store_active_profile(name: &str) -> Result<PathBuf, CoreError> {
 }
 
 pub fn list_profiles() -> Result<Vec<Profile>, CoreError> {
-    let mut profiles = Vec::new();
-    let profile_dir = default_profile_dir();
-    if !profile_dir.exists() {
-        return Ok(profiles);
-    }
-    for entry in fs::read_dir(profile_dir)? {
-        let path = entry?.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("toml") {
-            continue;
-        }
-        // PER-036A / ADR-0016 (devrev PR #39 finding #1): each profile TOML
-        // feeds the resolver / profile collection, so it is agent-critical
-        // and must go through the same tool-owned safe reader as
-        // `load_profile` — non-regular refusal, private-parent verification,
-        // and a bounded read — not a raw `fs::read_to_string`.
-        let contents = safe_read::read_tool_owned_file(&path, safe_read::DEFAULT_MAX_BYTES)?;
-        let profile: Profile = toml::from_str(&contents)?;
-        profiles.push(profile);
-    }
-    profiles.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(profiles)
+    Ok(scan_profiles(&default_profile_dir())?.profiles)
 }
 
 pub fn store_profile(profile: &Profile) -> Result<PathBuf, CoreError> {
+    validate_profile_name(&profile.name)?;
     let dir = default_profile_dir();
+    let path = dir.join(format!("{}.toml", profile.name));
+    profiles::validate_fields(profile, &path)?;
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    let path = dir.join(format!("{}.toml", profile.name));
     fs::write(&path, toml::to_string_pretty(profile)?)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     Ok(path)
@@ -6751,10 +6718,6 @@ pub fn rpc_error_with_data(
     }
 }
 
-fn default_team_name() -> String {
-    DEFAULT_TEAM.to_string()
-}
-
 fn default_credential_mode() -> CredentialMode {
     CredentialMode::EnvName
 }
@@ -7348,13 +7311,14 @@ env_name = \"LANYTE_MM_TOKEN\"
         // A directory whose name ends in `.toml` is a non-regular "profile".
         fs::create_dir(profiles_dir.join("evil.toml")).unwrap();
 
-        let result = list_profiles();
+        let listed = list_profiles().unwrap();
+        let result = scan_profiles(&profiles_dir).unwrap();
         unsafe { env::remove_var("CHANVOY_CONFIG_DIR") };
-
-        match result {
-            Err(CoreError::SafeRead(SafeReadError::NonRegular { .. })) => {}
-            other => panic!("expected NonRegular refusal from list_profiles, got {other:?}"),
-        }
+        assert_eq!(result.profiles.len(), 1);
+        assert_eq!(result.invalid.len(), 1);
+        assert_eq!(result.invalid[0].0, "evil");
+        assert!(result.invalid[0].1.error.contains("not a regular file"));
+        assert_eq!(listed, result.profiles);
     }
 
     #[test]
@@ -7380,6 +7344,7 @@ role = "devlead"
 scope = "bravo"
 provider = "mattermost"
 bot_username = "agent-bravo-devlead"
+team_name = "example"
 server_url = "https://mm.example.com"
 token_env = "LANYTE_MM_TOKEN"
 credential_mode = "env_name"
@@ -7439,6 +7404,7 @@ role = "devlead"
 scope = "bravo"
 provider = "mattermost"
 bot_username = "agent-bravo-devlead"
+team_name = "example"
 server_url = "https://mm.example.com"
 env_name = "LANYTE_MM_TOKEN"
 monitored_channels = ["per-003", "per-004"]

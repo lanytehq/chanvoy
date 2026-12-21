@@ -206,7 +206,7 @@ mod tests {
         let mut handoff = RuntimeBootstrap::decode(&fixture("runtime_bootstrap")).unwrap();
         let profile: crate::Profile = serde_json::from_value(serde_json::json!({
             "name": "fixture", "role": "test", "scope": "test",
-            "provider": "mattermost", "bot_username": "synthetic-bot",
+            "provider": "mattermost", "bot_username": "synthetic-bot", "team_name": "example",
             "server_url": "https://invalid.example", "env_name": "TEST_TOKEN"
         }))
         .unwrap();
