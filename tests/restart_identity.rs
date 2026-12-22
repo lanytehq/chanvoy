@@ -112,12 +112,8 @@ async fn persistent_timeout_preserves_daemon_socket_and_live_wait() {
     use chanvoy_core::{WaitFollowEvent, WaitFollowMode};
     let mut env = fixture("retry-preserve").await;
     env.mock_channel_lookup("updates", "channel-id").await;
-    // Keep an empty history visible until the wake and author are both mounted.
-    let empty = Mock::given(path("/api/v4/channels/channel-id/posts"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"posts":{}})))
-        .with_priority(1)
-        .mount_as_scoped(&env.mock)
-        .await;
+    env.mock_channel_posts("channel-id", &[]).await;
+    env.mock_user_lookup("user-1", "sender").await;
     let _guard = env.daemon_guard();
     let mut daemon = spawn_daemon(&env).await;
     let inode = std::fs::metadata(env.socket_path()).unwrap().ino();
@@ -172,18 +168,18 @@ async fn persistent_timeout_preserves_daemon_socket_and_live_wait() {
             .count(),
         2
     );
-    env.mock_channel_posts(
-        "channel-id",
-        &[(
-            "postid00000000000000000001",
-            "user-1",
-            "sender",
-            "wake",
-            1_700_000_000_001,
-        )],
-    )
-    .await;
-    drop(empty);
+    // Publish in one step so a concurrent poll always sees a valid history.
+    let post = "postid00000000000000000001";
+    Mock::given(path("/api/v4/channels/channel-id/posts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "posts": { (post): {
+                "id":post, "channel_id":"channel-id", "user_id":"user-1",
+                "message":"wake", "create_at":1_700_000_000_001i64, "root_id":""
+            }}
+        })))
+        .with_priority(1)
+        .mount(&env.mock)
+        .await;
     let live: WaitFollowEvent = serde_json::from_str(
         &tokio::time::timeout(Duration::from_secs(7), lines.next_line())
             .await
