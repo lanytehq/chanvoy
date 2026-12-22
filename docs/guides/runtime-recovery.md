@@ -32,12 +32,18 @@ after a failed stop is not a successful restart. Do not interpret a
 
 Before stopping a daemon, `daemon restart` checks the caller's current
 credentials and team access. If the two-second identity check times out,
-restart retries it once after 100 ms when the ten-second operation budget
-has room for another check, team validation and retirement. An authentication
-refusal or identity mismatch ends the attempt immediately. If you see
+restart retries it once after 100 ms when the original ten-second deadline
+leaves room for another check, team validation and a retirement reserve.
+An authentication refusal or identity mismatch ends the attempt immediately. If you see
 `parent identity probe timed out` and `no stop attempted`, leave the daemon
 running and retry when the provider responds. Stopping first would interrupt
 existing work and a fresh start still needs the same identity check.
+
+The deadline covers parent validation, including the retry. A v1-managed
+restart passes the same deadline to retirement and successor launch. Without
+a v1 record, legacy shutdown, exit confirmation and successor readiness
+have separate time limits. A legacy restart can take longer than ten seconds
+and may start its successor after that point.
 
 ## Recover an inbox wait without replacing the daemon
 

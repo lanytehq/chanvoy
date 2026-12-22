@@ -4567,7 +4567,8 @@ async fn restart_validation_phase<T>(
 }
 
 // Leave a full team probe and at least a second for retirement. The
-// existing lifecycle deadline still governs retirement and successor launch.
+// same deadline governs v1 retirement and launch. Legacy stop and startup
+// retain their own windows once preflight succeeds.
 const RESTART_RETIREMENT_RESERVE: std::time::Duration = std::time::Duration::from_secs(1);
 const RESTART_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
