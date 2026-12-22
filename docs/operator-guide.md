@@ -127,15 +127,20 @@ refresh still requires fresh parent validation and an owned predecessor stop.
 
 Reads and sends can succeed while WebSocket observation is unavailable.
 Check `chanvoy --profile <name> daemon status --json` for the remote identity
-probe, WebSocket connection state and observation admission. A true
-`observation_ready` means the observation gate is open. The overall result
+probe, WebSocket connection state and `ws_observation_admission_closed`.
+Run `chanvoy --profile <name> doctor --json` for `observation_ready`.
+A true value means the observation gate is open. The overall result
 can still be degraded if the identity probe was inconclusive.
 
 An armed inbox wait checks DM history again after WebSocket authentication.
 While listening it checks local observation readiness every 30 seconds.
 Two consecutive failed checks end the wait with a provider failure. These
-checks make no network requests. A transient peer lookup failure also reports
-a retryable provider error. Keep the last confirmed inbox cursor and re-arm
+checks make no network requests.
+
+After looking up new DM participants, the wait checks queued messages again.
+If the queue overflowed or another unknown conversation arrived during the
+lookup, the wait reports a retryable provider error. A transient lookup
+failure also allows retry. Keep the last confirmed inbox cursor and re-arm
 with `--after` and backoff once observation recovers.
 
 `auto-setup` preserves a responsive daemon, including its active waits.

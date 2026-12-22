@@ -96,7 +96,9 @@ pub async fn wait_with_params_inbox(
     let outcome = run_inbox(state, req, None, CancellationToken::new()).await?;
     match outcome {
         InboxOutcome::Match(result) => Ok(result),
-        InboxOutcome::Follow(_) => Err(cursor_uncertain("inbox one-shot produced a follow result")),
+        InboxOutcome::Follow(_) | InboxOutcome::Canceled => {
+            Err(cursor_uncertain("inbox one-shot produced a follow result"))
+        }
     }
 }
 
@@ -109,6 +111,12 @@ pub async fn wait_with_params_inbox_follow(
     let outcome = run_inbox(state, req, Some(stream), client_gone).await?;
     match outcome {
         InboxOutcome::Follow(result) => Ok(result),
+        // The sink already acknowledged Canceled. Preserve the RPC error
+        // without routing it through the failed-terminal emitter.
+        InboxOutcome::Canceled => Err(CoreError::WaitProviderDegraded {
+            channel: "inbox".into(),
+            message: "held wait canceled".into(),
+        }),
         InboxOutcome::Match(_) => Err(cursor_uncertain("inbox follow produced a one-shot result")),
     }
 }
@@ -116,6 +124,7 @@ pub async fn wait_with_params_inbox_follow(
 enum InboxOutcome {
     Match(WaitInboxV1Result),
     Follow(WaitInboxFollowResult),
+    Canceled,
 }
 
 async fn run_inbox(
@@ -269,18 +278,19 @@ async fn run_inbox_armed(
     }
     let mut observer = cursor.clone();
 
-    let backfill = collect_backfill(state, dms, &mut observer, predicate, req.deadline).await?;
-    for (entry, message) in backfill {
+    let (backfill, mut refresh_after_auth) = collect_backfill(
+        state,
+        dms,
+        &mut observer,
+        predicate,
+        req.deadline,
+        rx,
+        bus_buffer,
+    )
+    .await?;
+    for (entry, message, mode) in backfill {
         match deliver(
-            state,
-            session,
-            stream,
-            coalesce,
-            cursor,
-            proven,
-            &entry,
-            message,
-            WaitFollowMode::Backlog,
+            state, session, stream, coalesce, cursor, proven, &entry, message, mode,
         )
         .await?
         {
@@ -289,33 +299,9 @@ async fn run_inbox_armed(
         }
     }
 
-    let buffered = std::mem::take(bus_buffer);
-    for event in buffered {
-        if let Some(outcome) = handle_event(
-            state,
-            session,
-            stream,
-            coalesce,
-            dms,
-            cursor,
-            &mut observer,
-            proven,
-            predicate,
-            event,
-            req.deadline,
-        )
-        .await?
-        {
-            if stream.is_none() {
-                return Ok(outcome);
-            }
-        }
-    }
-
     crate::wait::refuse_current_ws_failure(state, "inbox").await?;
     // A disconnect advances the counter before the socket reconnects. Its
     // early history scan cannot cover DMs sent during the rest of the gap.
-    let mut refresh_after_auth = false;
     let observation = watch_observation(state, std::time::Duration::from_secs(30));
     tokio::pin!(observation);
 
@@ -331,14 +317,22 @@ async fn run_inbox_armed(
         }
         let now_reconnects = current_reconnects(state).await;
         if refresh_after_auth || now_reconnects > reconnects {
-            refresh_after_auth = false;
             reconnects = now_reconnects;
             // Provider retries can span the entire wait. Keep local
             // observation failure and replacement visible during that work.
-            let backfill = {
+            let (backfill, authenticated_during_scan) = {
                 let recovery = async {
                     recatalog(state, dms, req.deadline).await?;
-                    collect_backfill(state, dms, &mut observer, predicate, req.deadline).await
+                    collect_backfill(
+                        state,
+                        dms,
+                        &mut observer,
+                        predicate,
+                        req.deadline,
+                        rx,
+                        bus_buffer,
+                    )
+                    .await
                 };
                 tokio::pin!(recovery);
                 loop {
@@ -357,23 +351,19 @@ async fn run_inbox_armed(
                     }
                 }
             };
-            for (entry, message) in backfill {
+            refresh_after_auth = authenticated_during_scan;
+            for (entry, message, mode) in backfill {
                 match deliver(
-                    state,
-                    session,
-                    stream,
-                    coalesce,
-                    cursor,
-                    proven,
-                    &entry,
-                    message,
-                    WaitFollowMode::Backlog,
+                    state, session, stream, coalesce, cursor, proven, &entry, message, mode,
                 )
                 .await?
                 {
                     Some(outcome) if stream.is_none() => return Ok(outcome),
                     _ => {}
                 }
+            }
+            if refresh_after_auth {
+                continue;
             }
         }
 
@@ -403,22 +393,15 @@ async fn run_inbox_armed(
                             refresh_after_auth = change.state == chanvoy_core::WsConnectionState::Healthy;
                             continue;
                         }
-                        if let Some(outcome) = handle_event(
-                            state,
-                            session,
-                            stream,
-                            coalesce,
-                            dms,
-                            cursor,
-                            &mut observer,
-                            proven,
-                            predicate,
-                            event,
-                            req.deadline,
-                        )
-                        .await?
-                        {
-                            if stream.is_none() {
+                        bus_buffer.push_back(event);
+                        let (batch, authenticated) = reconcile_inbox(
+                            state, dms, &mut observer, predicate, req.deadline, rx, bus_buffer, Vec::new(),
+                        ).await?;
+                        refresh_after_auth = authenticated;
+                        for (entry, message, mode) in batch {
+                            if let Some(outcome) = deliver(
+                                state, session, stream, coalesce, cursor, proven, &entry, message, mode,
+                            ).await? {
                                 return Ok(outcome);
                             }
                         }
@@ -676,13 +659,17 @@ async fn establish_arm_cursor(
     Ok(cursor)
 }
 
+type InboxCandidate = (CataloguedDm, Message, WaitFollowMode);
+
 async fn collect_backfill(
     state: &AppState,
-    dms: &BTreeMap<String, CataloguedDm>,
+    dms: &mut BTreeMap<String, CataloguedDm>,
     scan: &mut InboxCursorV1,
     predicate: &WaitPredicate,
     deadline: Instant,
-) -> Result<Vec<(CataloguedDm, Message)>, CoreError> {
+    rx: &mut broadcast::Receiver<Arc<DaemonEvent>>,
+    buffered: &mut VecDeque<Arc<DaemonEvent>>,
+) -> Result<(Vec<InboxCandidate>, bool), CoreError> {
     let mut remaining = INBOX_MAX_BACKFILL;
     let mut candidates = Vec::new();
     let since = scan.watermark.saturating_sub(1);
@@ -700,10 +687,77 @@ async fn collect_backfill(
         remaining = remaining.saturating_sub(consumed);
         for message in posts {
             if scan.admits(message.create_at, &message.id) {
-                candidates.push((entry.clone(), message));
+                candidates.push((entry.clone(), message, WaitFollowMode::Backlog));
             }
         }
     }
+    // Each channel was read at a different instant. Include messages
+    // queued during the REST scan before advancing the shared observer.
+    drain_inbox_bus(rx, buffered)?;
+    reconcile_inbox(
+        state, dms, scan, predicate, deadline, rx, buffered, candidates,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn reconcile_inbox(
+    state: &AppState,
+    dms: &mut BTreeMap<String, CataloguedDm>,
+    scan: &mut InboxCursorV1,
+    predicate: &WaitPredicate,
+    deadline: Instant,
+    rx: &mut broadcast::Receiver<Arc<DaemonEvent>>,
+    buffered: &mut VecDeque<Arc<DaemonEvent>>,
+    mut candidates: Vec<InboxCandidate>,
+) -> Result<(Vec<InboxCandidate>, bool), CoreError> {
+    // New-peer classification may block on two provider requests. Check
+    // continuity after the last lookup and include the intervening posts.
+    // The final snapshot is synchronous: never chase a busy bus indefinitely.
+    let known = dms.len();
+    for event in buffered.iter() {
+        if let Some(payload) = inbound_payload(event) {
+            if payload.sender_id != state.my_user_id
+                && payload.channel_type == "D"
+                && !dms.contains_key(&payload.channel_id)
+            {
+                resolve_new_dm(state, dms, payload, deadline).await?;
+            }
+        }
+    }
+    if dms.len() != known {
+        drain_inbox_bus(rx, buffered)?;
+    }
+    let mut authenticated = false;
+    while let Some(event) = buffered.pop_front() {
+        if let DaemonEventPayloadInner::ConnectionStateChanged(change) = &event.payload {
+            authenticated |= change.state == chanvoy_core::WsConnectionState::Healthy;
+        }
+        let Some(payload) = inbound_payload(&event) else {
+            continue;
+        };
+        if payload.sender_id == state.my_user_id {
+            continue;
+        }
+        if let Some(entry) = dms.get(&payload.channel_id) {
+            candidates.push((
+                entry.clone(),
+                inbound_to_message(payload),
+                WaitFollowMode::Live,
+            ));
+        } else if payload.channel_type == "D" {
+            // A second wave of unknown peers would require another lookup
+            // and reopen the same window. Retry from confirmed progress.
+            return Err(CoreError::WaitProviderDegraded {
+                channel: "inbox".into(),
+                message: "new direct channel arrived during inbox peer lookup".into(),
+            });
+        }
+    }
+    if candidates.is_empty() {
+        return Ok((candidates, authenticated));
+    }
+    // Stable ordering keeps the history copy for REST/live duplicates.
     candidates.sort_by(|left, right| {
         left.1
             .create_at
@@ -711,101 +765,57 @@ async fn collect_backfill(
             .then_with(|| left.1.id.cmp(&right.1.id))
     });
     let mut admitted = Vec::new();
-    for (entry, message) in candidates {
-        if !scan.admits(message.create_at, &message.id) {
+    let mut next = scan.clone();
+    for (entry, message, mode) in candidates {
+        if !next.admits(message.create_at, &message.id) {
             continue;
         }
-        *scan = scan.advance(message.create_at, &message.id)?;
+        next = next.advance(message.create_at, &message.id)?;
         if predicate.matches_message(&message) {
-            admitted.push((entry, message));
+            admitted.push((entry, message, mode));
         }
     }
-    Ok(admitted)
+    *scan = next;
+    Ok((admitted, authenticated))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_event(
+async fn resolve_new_dm(
     state: &AppState,
-    session: &WaitSession,
-    stream: Option<&InboxFollowStreamSender>,
-    coalesce: &mut Option<CoalesceBuffer<WaitInboxFollowV2Message>>,
     dms: &mut BTreeMap<String, CataloguedDm>,
-    cursor: &mut InboxCursorV1,
-    observer: &mut InboxCursorV1,
-    proven: &mut Option<String>,
-    predicate: &WaitPredicate,
-    event: Arc<DaemonEvent>,
+    payload: &InboundEventPayload,
     deadline: Instant,
-) -> Result<Option<InboxOutcome>, CoreError> {
-    let Some(payload) = inbound_payload(&event) else {
-        return Ok(None);
-    };
-    if payload.sender_id == state.my_user_id {
-        return Ok(None);
+) -> Result<(), CoreError> {
+    if dms.len() >= INBOX_MAX_DMS {
+        return Err(inbox_capacity(format!(
+            "inbox catalog exceeds {INBOX_MAX_DMS} direct channels"
+        )));
     }
-    let known = dms.contains_key(&payload.channel_id);
-    if !known && payload.channel_type != "D" {
-        return Ok(None);
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(lookup_timeout());
     }
-    let entry = if let Some(existing) = dms.get(&payload.channel_id) {
-        existing.clone()
-    } else {
-        if payload.channel_type != "D" {
-            return Ok(None);
-        }
-        if dms.len() >= INBOX_MAX_DMS {
-            return Err(inbox_capacity(format!(
-                "inbox catalog exceeds {INBOX_MAX_DMS} direct channels"
-            )));
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(lookup_timeout());
-        }
-        let looked_up = tokio::time::timeout(
-            remaining,
-            state.client.get_direct_channel(&payload.channel_id),
-        )
-        .await
-        .map_err(|_| lookup_timeout())??;
-        let peer_id = peer_user_id_from_dm_name(&looked_up.name, &state.my_user_id)
-            .ok_or_else(|| cursor_uncertain("new DM lookup failed"))?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(lookup_timeout());
-        }
-        let peer_username =
-            tokio::time::timeout(remaining, state.client.required_username(peer_id))
-                .await
-                .map_err(|_| lookup_timeout())??;
-        let entry = CataloguedDm {
-            id: looked_up.id,
-            name: looked_up.name,
-            peer_username,
-        };
-        dms.insert(entry.id.clone(), entry.clone());
-        entry
-    };
-    let message = inbound_to_message(payload);
-    if !observer.admits(message.create_at, &message.id) {
-        return Ok(None);
-    }
-    *observer = observer.advance(message.create_at, &message.id)?;
-    if !predicate.matches_message(&message) {
-        return Ok(None);
-    }
-    deliver(
-        state,
-        session,
-        stream,
-        coalesce,
-        cursor,
-        proven,
-        &entry,
-        message,
-        WaitFollowMode::Live,
+    let looked_up = tokio::time::timeout(
+        remaining,
+        state.client.get_direct_channel(&payload.channel_id),
     )
     .await
+    .map_err(|_| lookup_timeout())??;
+    let peer_id = peer_user_id_from_dm_name(&looked_up.name, &state.my_user_id)
+        .ok_or_else(|| cursor_uncertain("new DM lookup failed"))?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(lookup_timeout());
+    }
+    let peer_username = tokio::time::timeout(remaining, state.client.required_username(peer_id))
+        .await
+        .map_err(|_| lookup_timeout())??;
+    let entry = CataloguedDm {
+        id: looked_up.id,
+        name: looked_up.name,
+        peer_username,
+    };
+    dms.insert(entry.id.clone(), entry);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1097,10 +1107,7 @@ async fn canceled_outcome(
         )
         .await?;
     }
-    Err(CoreError::WaitProviderDegraded {
-        channel: "inbox".into(),
-        message: "held wait canceled".into(),
-    })
+    Ok(InboxOutcome::Canceled)
 }
 
 async fn sleep_until_opt(deadline: Option<Instant>) {
@@ -1129,7 +1136,8 @@ fn drain_inbox_bus(
     rx: &mut broadcast::Receiver<Arc<DaemonEvent>>,
     buffer: &mut VecDeque<Arc<DaemonEvent>>,
 ) -> Result<(), CoreError> {
-    loop {
+    // Bound the drain to the receiver backlog at this instant.
+    for _ in 0..rx.len() {
         match rx.try_recv() {
             Ok(event) => buffer.push_back(event),
             Err(broadcast::error::TryRecvError::Empty) => return Ok(()),
@@ -1147,6 +1155,7 @@ fn drain_inbox_bus(
             }
         }
     }
+    Ok(())
 }
 
 async fn current_reconnects(state: &AppState) -> u64 {
@@ -1545,6 +1554,408 @@ mod tests {
             result,
             Err(CoreError::WaitProviderDegraded { .. })
         ));
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum LookupCase {
+        Buffered,
+        Lag,
+        SecondPeer,
+        FollowLag,
+    }
+
+    // REST has read A and returns a later match in C. Resolving a new
+    // conversation B from the snapshot queues an earlier match in A.
+    async fn lookup_scan(server: &MockServer, case: LookupCase) -> Arc<AppState> {
+        mount_baseline(server).await;
+        let state = Arc::new(healthy_state(server).await);
+        let dm_b = "dmid000000000000000000000b";
+        let peer_b_id = "userid00000000000000000002";
+        let name_b = canonical_dm_name(BOT_ID, peer_b_id);
+        let post_b = "postid0000000000000000000b";
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/users/{BOT_ID}/channels")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": DM_A, "name": dm_a(), "type": "D", "last_post_at": 0},
+                {"id": DM_C, "name": dm_c(), "type": "D", "last_post_at": 0}
+            ])))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/users/{peer_b_id}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": peer_b_id, "username": "peer-b"})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/channels/{DM_A}/posts")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"posts": {}})),
+            )
+            .mount(server)
+            .await;
+        let calls = AtomicU64::new(0);
+        let snapshot_bus = state.event_bus.clone();
+        let snapshot_name = name_b.clone();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/channels/{DM_C}/posts")))
+            .respond_with(move |_: &Request| {
+                if case == LookupCase::FollowLag && calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "posts": {PRIOR: {"id": PRIOR, "channel_id": DM_C, "user_id": PEER_C_ID,
+                            "create_at": BASE + 50, "message": "match prior"}}
+                    }));
+                }
+                snapshot_bus.emit(inbound(
+                    dm_b,
+                    &snapshot_name,
+                    "D",
+                    post_b,
+                    peer_b_id,
+                    "peer-b",
+                    BASE + 100,
+                    "ordinary chat",
+                ));
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "posts": {POST_C: {"id": POST_C, "channel_id": DM_C, "user_id": PEER_C_ID,
+                                      "create_at": BASE + 300, "message": "match later"}}
+                }))
+            })
+            .mount(server)
+            .await;
+        let lookup_bus = state.event_bus.clone();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/channels/{dm_b}")))
+            .respond_with(move |_: &Request| {
+                lookup_bus.emit(inbound(
+                    DM_A,
+                    &dm_a(),
+                    "D",
+                    POST_A,
+                    PEER_A_ID,
+                    PEER_A,
+                    BASE + 200,
+                    "match earlier",
+                ));
+                if case == LookupCase::SecondPeer {
+                    lookup_bus.emit(inbound(
+                        "dmid000000000000000000000d",
+                        "new",
+                        "D",
+                        "postid0000000000000000000d",
+                        "other",
+                        "other",
+                        BASE + 210,
+                        "other",
+                    ));
+                }
+                // The test bus holds 32 messages. Self posts must count toward
+                // receiver lag even though they cannot satisfy an inbox wait.
+                let flood = matches!(case, LookupCase::Lag | LookupCase::FollowLag);
+                for i in 0..if flood { 96 } else { 0 } {
+                    let id = format!("postid{i:020}");
+                    lookup_bus.emit(inbound(
+                        DM_C,
+                        &dm_c(),
+                        "D",
+                        &id,
+                        BOT_ID,
+                        BOT_USER,
+                        BASE + 400 + i,
+                        "own chat",
+                    ));
+                }
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": dm_b, "name":name_b, "type":"D", "last_post_at":BASE + 100
+                }))
+            })
+            .expect(1)
+            .mount(server)
+            .await;
+        state
+    }
+
+    #[tokio::test]
+    async fn peer_lookup_reconciles_buffered_matches_and_refuses_unproven_progress() {
+        for case in [
+            LookupCase::Buffered,
+            LookupCase::Lag,
+            LookupCase::SecondPeer,
+        ] {
+            let server = MockServer::start().await;
+            let state = lookup_scan(&server, case).await;
+            let result = wait_with_params_inbox(&state, filtered_request(None)).await;
+            match case {
+                LookupCase::Buffered => assert_eq!(result.unwrap().matched_post_id, POST_A),
+                LookupCase::Lag => assert!(
+                    matches!(result,Err(CoreError::WaitProviderDegraded{message,..}) if message.contains("lagged"))
+                ),
+                LookupCase::SecondPeer => assert!(
+                    matches!(result,Err(CoreError::WaitProviderDegraded{message,..}) if message.contains("new direct channel"))
+                ),
+                LookupCase::FollowLag => unreachable!(),
+            }
+        }
+    }
+
+    const PRIOR: &str = "postid0000000000000000000p";
+    const BASE: i64 = 1_780_000_000_000;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ScanCase {
+        Initial,
+        Reconnect,
+        Follow,
+        Failed,
+        LookupLag,
+    }
+
+    // A has already been scanned when its matching post arrives. C's
+    // later nonmatch appears both on the socket and in the REST response.
+    async fn interleaved_scan(server: &MockServer, case: ScanCase) -> Arc<AppState> {
+        mount_baseline(server).await;
+        // Empty tips let one-shot waits arm without a supplied cursor.
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/users/{BOT_ID}/channels")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"id": DM_A, "name": dm_a(), "type": "D", "last_post_at": 0},
+                {"id": DM_C, "name": dm_c(), "type": "D", "last_post_at": 0}
+            ])))
+            .mount(server)
+            .await;
+        let state = Arc::new(healthy_state(server).await);
+        let bus = state.event_bus.clone();
+        let profile = state.profile.name.clone();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/channels/{DM_A}/posts")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"posts": {}})),
+            )
+            .mount(server)
+            .await;
+        let count = AtomicU64::new(0);
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/channels/{DM_C}/posts")))
+            .respond_with(move |_: &Request| {
+                let post = |id: &str, time: i64, body: &str| {
+                    ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "posts": {id: {"id":id,"channel_id":DM_C,"user_id":PEER_C_ID,
+                            "create_at":time,"message":body}}
+                    }))
+                };
+                if count.fetch_add(1, Ordering::SeqCst) == 0 && case != ScanCase::Initial {
+                    // Queue authentication while the initial scan is still
+                    // running. The listener must retain this refresh signal.
+                    bus.emit(DaemonEvent {
+                        seq: 0,
+                        kind: DaemonEventKind::ConnectionStateChanged,
+                        payload: DaemonEventPayloadInner::ConnectionStateChanged(
+                            chanvoy_core::ConnectionStateChangedPayload {
+                                profile: profile.clone(),
+                                provider: Provider::Mattermost,
+                                state: WsConnectionState::Healthy,
+                                message: String::new(),
+                            },
+                        ),
+                    });
+                    if case == ScanCase::Reconnect {
+                        return ResponseTemplate::new(200)
+                            .set_body_json(serde_json::json!({"posts":{}}));
+                    }
+                    return post(PRIOR, BASE + 50, "match prior");
+                }
+                bus.emit(inbound(
+                    DM_A,
+                    &dm_a(),
+                    "D",
+                    POST_A,
+                    PEER_A_ID,
+                    PEER_A,
+                    BASE + 100,
+                    "match A",
+                ));
+                if case == ScanCase::Failed {
+                    bus.emit(inbound(
+                        DM_C,
+                        &dm_c(),
+                        "D",
+                        "invalid",
+                        PEER_C_ID,
+                        PEER_C,
+                        BASE + 150,
+                        "other",
+                    ));
+                }
+                bus.emit(inbound(
+                    DM_C,
+                    &dm_c(),
+                    "D",
+                    POST_C,
+                    PEER_C_ID,
+                    PEER_C,
+                    BASE + 200,
+                    "other",
+                ));
+                post(POST_C, BASE + 200, "other")
+            })
+            .mount(server)
+            .await;
+        state
+    }
+
+    fn filtered_request(after: Option<&str>) -> WaitInboxRequest<'_> {
+        WaitInboxRequest {
+            timeout_secs: 3,
+            contains: Some("match"),
+            pattern: None,
+            mention: false,
+            after,
+            replace_wait_id: None,
+            coalesce_ms: None,
+            deadline: Instant::now() + Duration::from_secs(3),
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_match_precedes_later_rest_nonmatch_on_arm_and_reauthentication() {
+        for case in [ScanCase::Initial, ScanCase::Reconnect] {
+            let server = MockServer::start().await;
+            let state = interleaved_scan(&server, case).await;
+            let result = wait_with_params_inbox(&state, filtered_request(None))
+                .await
+                .unwrap();
+            assert_eq!(result.matched_post_id, POST_A);
+            assert_eq!(result.peer_username, PEER_A);
+            let cursor =
+                InboxCursorV1::decode(&result.next_inbox_cursor, &state.profile.name, BOT_ID)
+                    .unwrap();
+            assert_eq!(cursor.watermark, BASE + 100);
+        }
+    }
+
+    #[tokio::test]
+    async fn coalesced_refresh_keeps_queued_match_and_retry_uses_last_ack() {
+        for case in [ScanCase::Failed, ScanCase::Follow, ScanCase::LookupLag] {
+            tokio::time::timeout(Duration::from_secs(6), coalesced_scan_case(case))
+                .await
+                .expect("follow and acknowledgement deadline");
+        }
+    }
+
+    async fn coalesced_scan_case(case: ScanCase) {
+        let server = MockServer::start().await;
+        let state = if case == ScanCase::LookupLag {
+            lookup_scan(&server, LookupCase::FollowLag).await
+        } else {
+            interleaved_scan(&server, case).await
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let worker = state.clone();
+        let cancel = CancellationToken::new();
+        let gone = cancel.clone();
+        let task = tokio::spawn(async move {
+            let start = InboxCursorV1::empty(&worker.profile.name, BOT_ID)
+                .encode()
+                .unwrap();
+            let mut req = filtered_request(Some(&start));
+            req.coalesce_ms = Some(80);
+            wait_with_params_inbox_follow(&worker, req, tx, gone).await
+        });
+        let armed = rx.recv().await.unwrap();
+        assert_eq!(armed.event.mode(), WaitFollowMode::Armed);
+        armed.written.send(Ok(())).unwrap();
+        let prior = rx.recv().await.unwrap();
+        assert_eq!(prior.event.mode(), WaitFollowMode::Backlog);
+        let ack = prior.event.inbox_cursor().unwrap().to_owned();
+        let decoded = InboxCursorV1::decode(&ack, &state.profile.name, BOT_ID).unwrap();
+        assert!(decoded.observed_ids.contains(PRIOR));
+        prior.written.send(Ok(())).unwrap();
+        if case == ScanCase::LookupLag {
+            state.event_bus.emit(DaemonEvent {
+                seq: 0,
+                kind: DaemonEventKind::ConnectionStateChanged,
+                payload: DaemonEventPayloadInner::ConnectionStateChanged(
+                    chanvoy_core::ConnectionStateChangedPayload {
+                        profile: state.profile.name.clone(),
+                        provider: Provider::Mattermost,
+                        state: WsConnectionState::Healthy,
+                        message: String::new(),
+                    },
+                ),
+            });
+        }
+        let next = rx.recv().await.unwrap();
+        if case == ScanCase::Follow {
+            let InboxFollowStreamEvent::V2(WaitInboxFollowV2Event {
+                kind:
+                    WaitInboxFollowV2EventKind::Live {
+                        messages,
+                        matched_post_id,
+                        ..
+                    },
+                ..
+            }) = &next.event
+            else {
+                panic!("expected live match, got {:?}", next.event)
+            };
+            assert_eq!(matched_post_id, POST_A);
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].peer_username, PEER_A);
+            let tip = next.event.inbox_cursor().unwrap().to_owned();
+            next.written.send(Ok(())).unwrap();
+            cancel.cancel();
+            let end = rx.recv().await.unwrap();
+            assert_eq!(end.event.mode(), WaitFollowMode::Canceled);
+            assert_eq!(end.event.inbox_cursor(), Some(tip.as_str()));
+            end.written.send(Ok(())).unwrap();
+            let extra = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap();
+            assert!(
+                extra.is_none(),
+                "unexpected terminal {:?}",
+                extra.map(|r| r.event.mode())
+            );
+            task.await.unwrap().unwrap_err();
+        } else {
+            assert_eq!(next.event.mode(), WaitFollowMode::Failed);
+            assert_eq!(next.event.inbox_cursor(), Some(ack.as_str()));
+            if case == ScanCase::LookupLag {
+                assert!(matches!(
+                    next.event,
+                    InboxFollowStreamEvent::V2(WaitInboxFollowV2Event {
+                        kind: WaitInboxFollowV2EventKind::Failed {
+                            reason_code: WaitInboxFailureReason::ProviderOverflow,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+            }
+            next.written.send(Ok(())).unwrap();
+            let err = task.await.unwrap().unwrap_err();
+            if case == ScanCase::LookupLag {
+                assert!(matches!(err, CoreError::WaitProviderDegraded { .. }));
+            } else {
+                assert!(matches!(err, CoreError::WaitFilterInvalid(_)));
+            }
+            server.reset().await;
+            mount_baseline(&server).await;
+            mount_two_dm_catalog(&server).await;
+            mount_posts(&server, DM_C, PRIOR, PEER_C_ID, BASE + 50, "match prior").await;
+            let at = if case == ScanCase::LookupLag {
+                BASE + 200
+            } else {
+                BASE + 100
+            };
+            mount_posts(&server, DM_A, POST_A, PEER_A_ID, at, "match A").await;
+            let resumed = wait_with_params_inbox(&state, filtered_request(Some(&ack)))
+                .await
+                .unwrap();
+            assert_eq!(resumed.matched_post_id, POST_A);
+        }
     }
 
     #[tokio::test]
