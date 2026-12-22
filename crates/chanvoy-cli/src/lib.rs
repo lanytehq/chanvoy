@@ -4497,8 +4497,8 @@ async fn validate_and_finalize_profile(
 ) -> Result<(Profile, Identity), CliError> {
     let token = load_token(&profile)?;
     let client = MattermostClient::new(&profile, token)?;
-    let identity = parent_identity(&client, &profile.name).await?;
-    validate_parent_team(&client, &profile.name).await?;
+    let identity = parent_identity(&client, &profile.name, None).await?;
+    validate_parent_team(&client, &profile.name, false).await?;
     profile.bot_username = identity.username.clone();
     Ok((profile, identity))
 }
@@ -4518,27 +4518,102 @@ async fn validate_and_finalize_profile(
 /// not a mismatch: there is nothing to disagree with. It stays empty; only
 /// `auto-setup` fills it in.
 async fn validate_persisted_profile_identity(profile: &Profile) -> Result<Identity, CliError> {
+    validate_profile_for_launch(profile, None).await
+}
+
+async fn validate_profile_for_launch(
+    profile: &Profile,
+    restart_deadline: Option<tokio::time::Instant>,
+) -> Result<Identity, CliError> {
     let token = load_token(profile)?;
     let client = MattermostClient::new(profile, token)?;
-    let identity = parent_identity(&client, &profile.name).await?;
+    let identity = restart_validation_phase(
+        restart_deadline,
+        "parent identity",
+        parent_identity(&client, &profile.name, restart_deadline),
+    )
+    .await?;
     if !profile.bot_username.is_empty() && identity.username != profile.bot_username {
         return Err(CliError::ParentIdentityMismatch);
     }
-    validate_parent_team(&client, &profile.name).await?;
+    restart_validation_phase(
+        restart_deadline,
+        "parent team access",
+        validate_parent_team(&client, &profile.name, restart_deadline.is_some()),
+    )
+    .await?;
     Ok(identity)
 }
 
-async fn parent_identity(client: &MattermostClient, profile: &str) -> Result<Identity, CliError> {
-    match startup::bounded(
-        StartupPhase::ParentIdentity,
-        profile,
-        startup::IDENTITY_BUDGET,
-        client.whoami(),
-        startup::classify_core_error,
-    )
-    .await
-    {
+async fn restart_validation_phase<T>(
+    deadline: Option<tokio::time::Instant>,
+    phase: &str,
+    future: impl std::future::Future<Output = Result<T, CliError>>,
+) -> Result<T, CliError> {
+    let Some(deadline) = deadline else {
+        return future.await;
+    };
+    // Tokio can poll an immediately ready future even after its deadline.
+    if tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, future).await {
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(value)) if tokio::time::Instant::now() < deadline => return Ok(value),
+            _ => {}
+        }
+    }
+    Err(CliError::Bootstrap(format!(
+        "{phase} budget exhausted; no stop attempted"
+    )))
+}
+
+// Leave a full team probe and at least a second for retirement. The
+// existing lifecycle deadline still governs retirement and successor launch.
+const RESTART_RETIREMENT_RESERVE: std::time::Duration = std::time::Duration::from_secs(1);
+const RESTART_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
+
+async fn restart_retry_fits(deadline: tokio::time::Instant) -> bool {
+    let required = startup::IDENTITY_BUDGET + startup::TEAM_BUDGET + RESTART_RETIREMENT_RESERVE;
+    let wake = tokio::time::Instant::now() + RESTART_BACKOFF;
+    if wake + required > deadline {
+        return false;
+    }
+    tokio::time::sleep_until(wake).await;
+    // A delayed wake must not spend the time reserved for later phases.
+    tokio::time::Instant::now() + required <= deadline
+}
+
+async fn parent_identity(
+    client: &MattermostClient,
+    profile: &str,
+    restart_deadline: Option<tokio::time::Instant>,
+) -> Result<Identity, CliError> {
+    let probe = || {
+        startup::bounded(
+            StartupPhase::ParentIdentity,
+            profile,
+            startup::IDENTITY_BUDGET,
+            client.whoami(),
+            startup::classify_core_error,
+        )
+    };
+    let result = match (probe().await, restart_deadline) {
+        (Err(failure), Some(deadline))
+            if failure.outcome == StartupOutcome::Timeout && restart_retry_fits(deadline).await =>
+        {
+            probe().await
+        }
+        (result, _) => result,
+    };
+    match result {
         Ok(identity) => Ok(identity),
+        Err(failure)
+            if restart_deadline.is_some() && failure.outcome == StartupOutcome::Timeout =>
+        {
+            Err(CliError::Bootstrap(
+                "parent identity probe timed out; credential refusal unproven; no stop attempted"
+                    .into(),
+            ))
+        }
         Err(failure) => match failure.into_cause() {
             Some(chanvoy_core::CoreError::Api { status, .. })
                 if matches!(status.as_u16(), 401 | 403) =>
@@ -4555,7 +4630,11 @@ async fn parent_identity(client: &MattermostClient, profile: &str) -> Result<Ide
     }
 }
 
-async fn validate_parent_team(client: &MattermostClient, profile: &str) -> Result<(), CliError> {
+async fn validate_parent_team(
+    client: &MattermostClient,
+    profile: &str,
+    restarting: bool,
+) -> Result<(), CliError> {
     match startup::bounded(
         StartupPhase::ParentTeam,
         profile,
@@ -4576,6 +4655,9 @@ async fn validate_parent_team(client: &MattermostClient, profile: &str) -> Resul
                 .into())
             }
             Some(error) => Err(CliError::Bootstrap(doctor_provider_error_summary(&error).1)),
+            None if restarting => Err(CliError::Bootstrap(
+                "parent team-access probe timed out; no stop attempted".into(),
+            )),
             None => Err(CliError::Bootstrap(
                 "parent team-access probe timed out".into(),
             )),
@@ -5570,7 +5652,7 @@ async fn launch_v1_under_operation(
 
 async fn handle_daemon_restart(profile: &str, json: bool) -> Result<(), CliError> {
     let deadline = daemon_assessment::deadline();
-    let std_deadline = std::time::Instant::now() + daemon_assessment::OPERATION_BUDGET;
+    let std_deadline = deadline.into_std();
     let profile_config = load_profile(profile)?;
     let predecessor_candidate = lifecycle::ReuseCandidate::capture(&profile_config.name).await;
     let existing = daemon_assessment::assess_until(&profile_config, deadline).await;
@@ -5606,12 +5688,7 @@ async fn handle_daemon_restart(profile: &str, json: bool) -> Result<(), CliError
     } else {
         None
     };
-    let identity = match within_health_budget(
-        deadline,
-        validate_persisted_profile_identity(&profile_config),
-    )
-    .await
-    {
+    let identity = match validate_profile_for_launch(&profile_config, Some(deadline)).await {
         Ok(identity) => identity,
         Err(error) => {
             print_start_failure(
@@ -10235,6 +10312,39 @@ mod tests {
             socket_inode
         );
         drop(listener);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_validation_refuses_expired_phase_without_polling() {
+        let deadline = tokio::time::Instant::now();
+        let error = restart_validation_phase::<()>(Some(deadline), "parent identity", async {
+            panic!("expired identity request must not start")
+        })
+        .await
+        .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("parent identity budget exhausted; no stop attempted"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_retry_reserves_team_and_retirement_before_backoff() {
+        use std::time::Duration;
+        let now = tokio::time::Instant::now();
+        assert!(!restart_retry_fits(now).await);
+        assert!(!restart_retry_fits(now + Duration::from_millis(5099)).await);
+        assert_eq!(now.elapsed(), Duration::ZERO);
+        assert!(restart_retry_fits(now + Duration::from_millis(5100)).await);
+        assert_eq!(now.elapsed(), Duration::from_millis(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restart_retry_rechecks_budget_after_delayed_wake() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(5200);
+        let retry = tokio::spawn(restart_retry_fits(deadline));
+        tokio::task::yield_now().await;
+        tokio::time::advance(std::time::Duration::from_millis(300)).await;
+        assert!(!retry.await.unwrap());
     }
 
     #[test]
