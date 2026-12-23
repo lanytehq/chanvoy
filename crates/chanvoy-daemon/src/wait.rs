@@ -935,6 +935,9 @@ pub(crate) async fn wait_push_after_baseline(
     let mut clean_observe = true;
     let mut saw_healthy_inbound = false;
     let mut saw_successful_rest = false;
+    // Keep the next history check independent of bus activity. Reconnect
+    // notices and other channels can otherwise defer it until the deadman.
+    let mut next_scan = (Instant::now() + REST_IDLE).min(deadline);
 
     loop {
         if Instant::now() >= deadline {
@@ -948,10 +951,8 @@ pub(crate) async fn wait_push_after_baseline(
             .await;
         }
 
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let idle = REST_IDLE.min(remaining);
         tokio::select! {
-            recv = rx.recv() => {
+            recv = rx.recv(), if Instant::now() < next_scan => {
                 match recv {
                     Ok(event) => {
                         // D3: only healthy *inbound* observation counts.
@@ -1056,6 +1057,7 @@ pub(crate) async fn wait_push_after_baseline(
                             }
                             Err(other) => return Err(other),
                         }
+                        next_scan = (Instant::now() + REST_IDLE).min(deadline);
                     }
                     Err(broadcast::error::RecvError::Closed) => {
                         return Err(CoreError::WaitProviderDegraded {
@@ -1065,7 +1067,7 @@ pub(crate) async fn wait_push_after_baseline(
                     }
                 }
             }
-            _ = sleep(idle) => {
+            _ = tokio::time::sleep_until(next_scan) => {
                 if Instant::now() >= deadline {
                     return push_deadline_outcome(
                         state,
@@ -1172,6 +1174,7 @@ pub(crate) async fn wait_push_after_baseline(
                     }
                     Err(other) => return Err(other),
                 }
+                next_scan = (Instant::now() + REST_IDLE).min(deadline);
             }
         }
     }
@@ -1679,6 +1682,12 @@ async fn push_deadline_outcome(
     saw_healthy_inbound: bool,
     saw_successful_rest: bool,
 ) -> Result<WaitResult, CoreError> {
+    tracing::debug!(
+        clean_observe,
+        saw_healthy_inbound,
+        saw_successful_rest,
+        "monitored wait reached its deadline"
+    );
     if !clean_observe {
         return Err(CoreError::WaitProviderDegraded {
             channel: channel.to_string(),
@@ -1889,6 +1898,141 @@ mod tests {
             .observation_admission_closed
             .load(std::sync::atomic::Ordering::Acquire));
         state
+    }
+
+    // Model an already admitted wait receiving transport transitions between
+    // its empty backfill and the next provider history check.
+    async fn during_reconnects(
+        live: wiremock::ResponseTemplate,
+    ) -> (Result<WaitResult, CoreError>, usize) {
+        use crate::waitprims_hold::{
+            cursor_from_baseline, run_single_channel_first_match, FirstMatchWait,
+        };
+        use wiremock::{
+            matchers::{path, query_param},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let history =
+            || Mock::given(path("/api/v4/channels/ch-1/posts")).and(query_param("after", "anchor"));
+        history()
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"posts":{}})))
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        history().respond_with(live).mount(&server).await;
+        Mock::given(path("/api/v4/users/u"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id":"u","username":"sender"})),
+            )
+            .mount(&server)
+            .await;
+        let mut state = state_with_recovery_in_flight(&["push"]).await;
+        state.profile.server_url = server.uri();
+        state.client = MattermostClient::new(&state.profile, "synthetic".into()).unwrap();
+        let predicate = pred(Some("wake"), None);
+        let budget = Duration::from_millis(3500);
+        let (session, guard) = state
+            .wait_owners
+            .acquire("ch-1", "org", "push", None, budget)
+            .await
+            .unwrap()
+            .into_guard();
+        let wait = run_single_channel_first_match(
+            &state,
+            FirstMatchWait {
+                channel: "push",
+                channel_id: "ch-1",
+                after: Some("anchor"),
+                prebound_after: Some(cursor_from_baseline(
+                    Some("anchor".into()),
+                    HashSet::from(["anchor".into()]),
+                )),
+                monitored: true,
+                predicate,
+                deadline: Instant::now() + budget,
+                session: &session,
+                guard,
+            },
+        );
+        let transitions = async {
+            let tx = state.event_bus.sender();
+            // Six seconds of traffic outlasts the 3.5-second wait budget.
+            for seq in 1..=40 {
+                sleep(Duration::from_millis(150)).await;
+                if tx.receiver_count() == 0 {
+                    continue;
+                }
+                tx.send(Arc::new(DaemonEvent {
+                    seq,
+                    kind: DaemonEventKind::ConnectionStateChanged,
+                    payload: DaemonEventPayloadInner::ConnectionStateChanged(
+                        chanvoy_core::ConnectionStateChangedPayload {
+                            profile: "test".into(),
+                            provider: Provider::Mattermost,
+                            state: if seq % 2 == 0 {
+                                WsConnectionState::Connecting
+                            } else {
+                                WsConnectionState::Disconnected
+                            },
+                            message: String::new(),
+                        },
+                    ),
+                }))
+                .unwrap();
+            }
+        };
+        let result = tokio::select! {
+            result = wait => result,
+            _ = transitions => panic!("wait outlasted the reconnect fixture"),
+        };
+        let scans = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|req| req.url.path().ends_with("/posts"))
+            .count();
+        (result, scans)
+    }
+
+    #[tokio::test]
+    async fn reconnect_traffic_cannot_postpone_anchored_history() {
+        let live = wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "order":["new"], "posts":{"new":{"id":"new", "channel_id":"ch-1", "user_id":"u",
+            "message":"wake", "create_at":1234, "root_id":""}}
+        }));
+        let (result, scans) = during_reconnects(live).await;
+        assert_eq!(
+            scans, 2,
+            "expected backfill and one live scan, got {result:?}"
+        );
+        assert_eq!(result.unwrap().messages[0].id, "new");
+    }
+
+    #[tokio::test]
+    async fn reconnect_traffic_with_empty_history_is_clean_silence() {
+        let live =
+            wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({"posts":{}}));
+        let (result, scans) = during_reconnects(live).await;
+        assert_eq!(scans, 2);
+        assert!(
+            matches!(result, Err(CoreError::WaitTimeout(_))),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reconnect_traffic_does_not_hide_failed_live_history() {
+        let (result, scans) = during_reconnects(wiremock::ResponseTemplate::new(503)).await;
+        assert!(scans >= 2);
+        assert!(
+            matches!(result, Err(CoreError::WaitProviderDegraded { ref message, .. })
+            if message == "deadline reached while provider observation was failing"),
+            "{result:?}"
+        );
     }
 
     fn pred(contains: Option<&str>, pattern: Option<&str>) -> WaitPredicate {
