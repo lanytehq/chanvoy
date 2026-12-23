@@ -1959,7 +1959,8 @@ mod tests {
         );
         let transitions = async {
             let tx = state.event_bus.sender();
-            for seq in 1.. {
+            // Six seconds of traffic outlasts the 3.5-second wait budget.
+            for seq in 1..=40 {
                 sleep(Duration::from_millis(150)).await;
                 if tx.receiver_count() == 0 {
                     continue;
@@ -1985,7 +1986,7 @@ mod tests {
         };
         let result = tokio::select! {
             result = wait => result,
-            _ = transitions => unreachable!(),
+            _ = transitions => panic!("wait outlasted the reconnect fixture"),
         };
         let scans = server
             .received_requests()
