@@ -498,6 +498,12 @@ without `--after` is tip-at-arm; empty-at-arm recovery pages the first non-empty
 observation to exhaustion inside the deadman, then arms an exclusive cursor.
 One seat owns the blocking deadman or held follow per channel/panel.
 
+Once a monitored channel wait is armed, reconnect notices and other channel
+traffic do not postpone its periodic history checks. A successful empty scan
+can establish a quiet interval. If the provider check keeps failing through
+the deadline, retry from the last confirmed cursor after recovery. A new
+wait may still be refused while WebSocket observation is unavailable.
+
 Filtered flags (`--contains` / `--pattern` / `--after`) require a daemon that
 knows `wait_channel_v2`. If the CLI refuses with “does not support filtered
 wait”, cycle the daemon (`chanvoy daemon stop` then `chanvoy auto-setup`) —
