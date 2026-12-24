@@ -103,6 +103,12 @@ above.
 
 ## Install
 
+**Upgrading an existing installation?** Before replacing the binary, run
+`chanvoy profile validate --all` with the new CLI. Each profile now needs
+an explicit `team_name`. On Linux, stop the old daemon before replacing
+its executable. Follow the [v0.3.5 upgrade steps](docs/releases/v0.3.5.md)
+to preserve cursors and verify the new daemon.
+
 Build from source:
 
 ```bash

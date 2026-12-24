@@ -88,6 +88,12 @@ echo "role=$LANYTE_AGENT_ROLE scope=$LANYTE_AGENT_SCOPE url=$LANYTE_MM_URL"
 
 ### 3. Chanvoy installed
 
+**Upgrading an existing installation?** Before replacing the binary, run
+`chanvoy profile validate --all` with the new CLI. Each profile now needs
+an explicit `team_name`. On Linux, stop the old daemon before replacing
+its executable. Follow the [v0.3.5 upgrade steps](releases/v0.3.5.md)
+to preserve cursors and verify the new daemon.
+
 Build from source and install the CLI binary into your `PATH`:
 
 ```bash
