@@ -510,15 +510,13 @@ can establish a quiet interval. If the provider check keeps failing through
 the deadline, retry from the last confirmed cursor after recovery. A new
 wait may still be refused while WebSocket observation is unavailable.
 
-Filtered flags (`--contains` / `--pattern` / `--after`) require a daemon that
-knows `wait_channel_v2`. If the CLI refuses with “does not support filtered
-wait”, cycle the daemon (`chanvoy daemon stop` then `chanvoy auto-setup`) —
-see [troubleshooting](./troubleshooting.md#the-running-daemon-does-not-support-a-verb).
-After `make install`, use the
-[confirmed migration procedure](#installation-and-daemon-migration) before
-trusting new wait features. Prefer
-unique dogfood markers (`PANEL-VERIFY-<seat>-<shortid>`) over bare vocabulary
-words on busy channels.
+A one-shot, single-channel wait requires `wait_channel_v3`, even when
+you omit `--contains`, `--pattern` and `--after`. If the CLI reports that
+the daemon does not support single-waiter wait, [check the running
+version](./troubleshooting.md#the-running-daemon-does-not-support-a-verb)
+and [migrate the selected profile](#installation-and-daemon-migration).
+Retry from your saved cursor. On busy channels, use a unique marker
+such as `VERIFY-<shortid>` to avoid matching unrelated messages.
 
 **`notifications --unread` does not use `--since` for counting.**
 The unread branch counts mentions since the stored anchor cursor,

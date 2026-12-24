@@ -430,14 +430,14 @@ profile/credential refresh remains distinct from generation-only refusal.
 
 ## The running daemon does not support a verb
 
-**Symptom (filtered wait — most common after install)**
+**Symptom when waiting on one channel**
 
+```text
+the running daemon does not support single-waiter wait (wait_channel_v3)
 ```
-the running daemon does not support filtered wait
-(--contains/--pattern/--after); it was started from an earlier
-chanvoy. Cycle it with `chanvoy daemon stop` then `chanvoy auto-setup`,
-and run the command again.
-```
+
+Removing filters will not help. The CLI uses the same method for
+unfiltered one-shot waits on a single channel.
 
 **Symptom (new verbs such as `show` / `thread`)**
 
@@ -460,7 +460,7 @@ This is most visible right after `make install` / an upgrade, and on
 shared machines where a daemon may have been started days earlier by
 another session.
 
-**Prove the skew (PER-038A dual identity)**
+**Compare the installed CLI and running daemon**
 
 ```bash
 chanvoy --profile <your-profile> version --extended
