@@ -140,7 +140,12 @@ directory under a unique `.chanvoy-orphan-*` name. Then run
 ```sh
 chanvoy --profile <name> daemon start
 chanvoy --profile <name> daemon status
+chanvoy --profile <name> doctor
 ```
+
+Do not treat the start receipt or status alone as proof that the replacement
+can observe messages. Confirm the CLI/daemon generation match and observation
+readiness in `doctor`, then resume waits from their saved cursors.
 
 Recovery requires an owned private socket and directory, no current or
 legacy PID file, no pending bootstrap, no managed record, and exclusive

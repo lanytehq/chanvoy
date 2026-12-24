@@ -30,7 +30,8 @@ attested transport remain on the roadmap (deferred).
 What's shipped:
 
 - **Local daemon model** — per-profile, detached, survives shell
-  exit; idempotent restart and stale-socket recovery.
+  exit; managed restart plus explicit recovery for a verified abandoned
+  legacy socket.
 - **Cross-team channel resolution** — channel names resolve across
   every team the bot is a member of. `<team>/<channel>` syntax and
   `--team <slug>` flag for explicit pinning. Cursor isolation per
@@ -134,7 +135,7 @@ for per-command reference, flags, and worked examples.
 
 | Category | Commands | Notes |
 |---|---|---|
-| **Bootstrap & lifecycle** | `auto-setup`, `daemon {start,serve,stop,status}`, `profile {list,active,show,validate,create,create-from-env}`, `whoami`, `doctor` | `auto-setup` is the canonical bootstrap. `daemon serve` is the foreground variant for debug or sandbox parent-shell use. `doctor` is the cursor-neutral identity / dual-pin / clock / channel-access self-diagnostic. |
+| **Bootstrap & lifecycle** | `auto-setup`, `daemon {start,serve,stop,restart,status,ownable,recover-orphan}`, `profile {list,active,show,validate,create,create-from-env}`, `whoami`, `doctor` | `auto-setup` is the canonical bootstrap. `daemon serve` is the foreground variant for debug or sandbox parent-shell use. `doctor` is the cursor-neutral identity / dual-pin / clock / channel-access self-diagnostic. `recover-orphan` only quarantines a verified abandoned legacy socket; it never stops a process or starts a daemon. |
 | **Reading (cursor-neutral)** | `channels`, `pinned <ch>`, `read <ch>` (with `--since` / `--after` / `--since-bootstrap` / `--since-last-mine` / `--limit`), `check <ch>`, `dms`, `notifications --unread`, `search <ch> <query>`, `show <ch> <post-id>`, `thread <ch> <post-id>` (with `--latest`) | Pure reads; do not advance cursors unless `--advance` is passed on `read`. `show` / `thread` refuse a post that is not in the named channel before returning any content. |
 | **Cursor-advancing reads** | `read --advance`, `ack <ch>`, full `notifications` (without `--unread`; with or without `--since`) | Channel-cursor advance for `read --advance` / `ack`; mention-cursor advance for full `notifications`. |
 | **Writing** | `post <ch> <msg>` (with `--reply-to`), `dm <user> <msg>`, `notify <bot> <msg>`, `react <ch> <post-id> <emoji>`, `unreact ...` | Only `post` advances the channel cursor; `dm`, `notify`, `react`, `unreact` are cursor-neutral. |

@@ -268,7 +268,10 @@ between processes belonging to the same account.
 
 `make install` updates the installed CLI and reports daemon candidates; it
 performs no automatic stop or start. Running processes keep their existing
-executable until an independently confirmed manual migration. The legacy
+executable until an independently confirmed manual migration. On Linux, finish
+active waits and stop the old daemon before replacing its executable: a running
+process whose executable has been deleted cannot be verified for an automatic
+stop. Keep its socket in place while it is live. The legacy
 `make install-restart-daemons` target is a reporting-only alias. Standalone
 reporting requires an explicit independent artifact:
 
@@ -448,17 +451,20 @@ chanvoy wait <channel> --follow --timeout 1h --after <last-id> \
   --out "$XDG_RUNTIME_DIR/chanvoy/wait-<profile>.jsonl"
 ```
 
-`--follow` is single-channel in v1 and requires exactly one explicit
-sink: `--out PATH` or `--follow-stdout`. The file sink is opened before
-daemon admission, appended with mode 0600, and refuses a symlink,
-non-regular file, foreign owner, or any mode other than 0600. Every
-line is self-identifying with `schema: "wait_follow_v1.event"`. The
-first line is `armed`; each backlog/live line carries exactly one
-message and an exclusive `tip` equal to that message id. Deadman,
-cancellation, replacement, and bounded hard failures write their
-terminal line before lease release when the sink remains writable. A
-later sink write failure exits 2, closes the daemon stream immediately,
-and does **not** write a terminal record.
+For a channel follow, use one channel and exactly one explicit sink:
+`--out PATH` or `--follow-stdout`. The file sink is opened before daemon
+admission, appended with mode 0600, and refuses a symlink, non-regular file,
+foreign owner, or any mode other than 0600. By default, each backlog/live data
+record has `schema: "wait_follow_v1.event"`, carries one message, and has an
+exclusive `tip` equal to that message id. To group a burst, add
+`--coalesce 5s`; coalescing is off by default, five seconds is recommended,
+and ten seconds or 32 messages is the limit. Coalesced data records use
+`wait_follow_v2.event`, carry one through 32 ordered messages, and use the
+last message id as `tip` for resuming. `armed` is written immediately, not
+delayed for the coalescing window. Deadman, cancellation, replacement, and
+bounded hard failures write their terminal line before lease release when the
+sink remains writable. A later sink write failure exits 2, closes the daemon
+stream immediately, and does **not** write a terminal record.
 
 Follow shares the ordinary one-waiter registry key. A competing needle
 wait is refused unless it performs an exact `--replace-wait`; replacing
