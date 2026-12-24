@@ -5,6 +5,38 @@ All notable changes to chanvoy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-24
+
+### Changed
+
+- Stored profiles require an explicit `team_name`. Run `chanvoy profile validate --all`
+  with the new CLI to identify files that need attention before upgrading.
+- Updated dependencies including sysprims 0.7.0 and rsfulmen 0.3.1.
+  Switched date handling from chrono to time and updated Goneat to 0.6.12.
+
+### Added
+
+- Profile validation, per-file diagnostics and suggestions for profile names
+  matching a bot username. Suggestions never switch accounts automatically.
+- Explicit `daemon recover-orphan` to quarantine a verified abandoned legacy
+  socket without sending a signal. See the [recovery guide](docs/guides/runtime-recovery.md).
+
+### Fixed
+
+- Invalid profile files no longer block unrelated profiles. Failed profile
+  selection during a wait exits 2.
+- Inbox waits check history after reconnects and account for queued direct
+  messages before moving the cursor. Transient peer lookup failures,
+  queue overflow and persistent observation loss allow retry.
+- Monitored waits keep history checks on schedule during reconnects.
+  Anchored channel waits exclude older thread roots returned as context
+  when the provider supplies a page order.
+- Explicit restart retries a timed-out parent identity check once when
+  the remaining preflight budget permits. Authentication refusals and
+  identity mismatches remain terminal.
+- Isolated advisory data from source SBOM generation, restored offline
+  schema checks and fixed signing subkey verification with Debian mawk.
+
 ## [0.3.4] - 2026-11-08
 
 ### Native daemon lifecycle, retirement, and restart
@@ -1335,11 +1367,11 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
 Initial chanvoy release. Local Mattermost control-plane client for Lanyte
 agent sessions: Rust daemon over UDS, CLI + MCP surfaces, named profiles,
 WebSocket push events, attention/cursor primitives, daemon detachment for
-session-survival, hash-chained reconnect-health surface. Pre-this-changelog
-shipping history is captured in git log and the per-task briefs under
-`lanyte-productbook-internal/content/projmgmt/peers/`.
+session-survival, hash-chained reconnect-health surface. Earlier changes are recorded in the Git history.
 
-[Unreleased]: https://github.com/lanytehq/chanvoy/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/lanytehq/chanvoy/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/lanytehq/chanvoy/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/lanytehq/chanvoy/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/lanytehq/chanvoy/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/lanytehq/chanvoy/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/lanytehq/chanvoy/compare/v0.3.0...v0.3.1

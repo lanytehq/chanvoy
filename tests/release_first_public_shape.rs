@@ -19,10 +19,10 @@ fn dated_field(document: &str, prefix: &str) -> Option<Date> {
 }
 
 fn consistent_release_date(changelog: &str, notes: &str, release: &str) -> bool {
-    let Some(date) = dated_field(changelog, "## [0.3.4] - ") else {
+    let Some(date) = dated_field(changelog, "## [0.3.5] - ") else {
         return false;
     };
-    dated_field(notes, "## v0.3.4 - ") == Some(date)
+    dated_field(notes, "## v0.3.5 - ") == Some(date)
         && dated_field(release, "**Release Date**: ") == Some(date)
 }
 
@@ -31,32 +31,32 @@ fn current_release_dates_are_valid_and_consistent() {
     assert!(consistent_release_date(
         include_str!("../CHANGELOG.md"),
         include_str!("../RELEASE_NOTES.md"),
-        include_str!("../docs/releases/v0.3.4.md"),
+        include_str!("../docs/releases/v0.3.5.md"),
     ));
 }
 
 #[test]
 fn release_date_validation_rejects_missing_duplicate_invalid_and_mixed_dates() {
-    for date in ["2026-11-07", "2026-11-08"] {
+    for date in ["2026-12-23", "2026-12-24"] {
         assert!(consistent_release_date(
-            &format!("## [0.3.4] - {date}"),
-            &format!("## v0.3.4 - {date}"),
+            &format!("## [0.3.5] - {date}"),
+            &format!("## v0.3.5 - {date}"),
             &format!("**Release Date**: {date}"),
         ));
     }
     let valid = [
-        "## [0.3.4] - 2026-11-08",
-        "## v0.3.4 - 2026-11-08",
-        "**Release Date**: 2026-11-08",
+        "## [0.3.5] - 2026-12-24",
+        "## v0.3.5 - 2026-12-24",
+        "**Release Date**: 2026-12-24",
     ];
     for index in 0..3 {
         for replacement in [
             String::new(),
             format!("{}\n{}", valid[index], valid[index]),
-            valid[index].replace("2026-11-08", "2026-02-30"),
-            valid[index].replace("2026-11-08", "2026-1-1"),
-            valid[index].replace("2026-11-08", "unreleased"),
-            valid[index].replace("2026-11-08", "2026-11-07"),
+            valid[index].replace("2026-12-24", "2026-02-30"),
+            valid[index].replace("2026-12-24", "2026-1-1"),
+            valid[index].replace("2026-12-24", "unreleased"),
+            valid[index].replace("2026-12-24", "2026-12-23"),
         ] {
             let mut documents = valid.map(str::to_string);
             documents[index] = replacement;
@@ -88,6 +88,7 @@ fn release_notes_are_final_dated_and_distribution_honest() {
 #[test]
 fn changelog_has_checkpoint_and_first_public_entries() {
     let changelog = include_str!("../CHANGELOG.md");
+    assert!(dated_field(changelog, "## [0.3.5] - ").is_some());
     assert!(dated_field(changelog, "## [0.3.4] - ").is_some());
     assert!(dated_field(changelog, "## [0.3.3] - ").is_some());
     assert!(dated_field(changelog, "## [0.3.2] - ").is_some());
@@ -102,19 +103,23 @@ fn changelog_has_checkpoint_and_first_public_entries() {
 fn root_release_notes_lead_with_current_and_keep_three() {
     let notes = include_str!("../RELEASE_NOTES.md");
     let current = notes
-        .find("## v0.3.4 - ")
+        .find("## v0.3.5 - ")
         .expect("root notes lead with the current release");
     let previous = notes
-        .find("## v0.3.3 - 2026-10-22")
+        .find("## v0.3.4 - 2026-11-08")
         .expect("root notes include the previous release");
     let two_back = notes
-        .find("## v0.3.2 - 2026-10-10")
+        .find("## v0.3.3 - 2026-10-22")
         .expect("root notes include the third most recent release");
     assert!(current < previous && previous < two_back);
-    assert!(notes.contains("docs/releases/v0.3.4.md"));
+    assert!(notes.contains("docs/releases/v0.3.5.md"));
     assert!(notes.contains("docs/releases/v0.3.3.md"));
-    assert!(notes.contains("docs/releases/v0.3.2.md"));
-    assert!(notes.contains("default off") || notes.contains("off unless you pass it"));
+    assert!(notes.contains("docs/releases/v0.3.4.md"));
+    assert!(notes.contains("profile validate --all") && notes.contains("team_name"));
+    assert!(!notes.contains("## v0.3.2"));
+    let archived = include_str!("../docs/releases/v0.3.2.md");
+    assert!(archived.contains("**Release Date**: 2026-10-10"));
+    assert!(archived.contains("default off") || archived.contains("off unless you pass it"));
     assert!(notes.contains("not published"));
     assert!(!notes.contains("## v0.3.1"));
     assert!(!notes.contains("## v0.3.0"));

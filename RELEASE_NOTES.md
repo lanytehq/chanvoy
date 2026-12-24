@@ -2,6 +2,22 @@
 
 **Content policy**: This file contains the most recent 3 releases (reverse chronological). Older releases are archived in `docs/releases/vX.Y.Z.md`.
 
+## v0.3.5 - 2026-12-24
+
+**Check existing profiles before upgrading.** Run `chanvoy profile validate --all`
+with the new CLI. Each profile now requires an explicit `team_name`. An
+invalid file no longer prevents use of other profiles.
+
+Inbox waits reconcile queued direct messages with history after reconnects.
+Monitored channel waits keep checking history during connection changes,
+and anchored waits ignore older thread roots returned only for context
+on ordered pages.
+
+Explicit restart can retry a timed-out identity check once before stopping
+the daemon. On Linux, stop the old daemon before replacing its executable.
+If a departed legacy daemon left a socket without a PID file, see the
+[upgrade and recovery instructions](docs/releases/v0.3.5.md).
+
 ## v0.3.4 - 2026-11-08
 
 **Native v1 daemon lifecycle, `daemon restart`, and `doctor` sandbox capability diagnostics** —
@@ -45,27 +61,3 @@ Signed GitHub Release binaries only; not on crates.io. Stop older daemons and
 re-run `auto-setup` after install.
 
 See `docs/releases/v0.3.3.md` for upgrade notes.
-
-## v0.3.2 - 2026-10-10
-
-**Wait filters and optional follow coalescing** — operators can sit on one
-DM peer (`wait --dm`), on any DM to this bot (`wait --inbox`), or only on
-posts that mention this bot (`wait --mention`). Inbox `--after` is an
-opaque `inv1.` cursor, not a Mattermost post id; coalesced inbox follow
-resumes from `next_inbox_cursor`. `--mention` matches this bot's
-`@username` token (ASCII case-insensitive); `@bot-suffix` is not a
-match.
-
-`--follow --coalesce` is **off unless you pass it**. Five seconds is
-recommended; ten seconds / 32 messages is the hard maximum. Each burst is
-one JSONL line; `tip` is the last message id. `armed` is immediate; a
-pending burst flushes before a terminal record.
-
-The cut also pins rsfulmen 0.2.0 for file-backed JSON Schema checks of
-wait parameters. Signed GitHub Release binaries only; not on crates.io.
-Restart the profile daemon after install.
-
-See `docs/releases/v0.3.2.md` for upgrade notes and
-`docs/guides/wait-follow.md` / `docs/guides/wait-dm.md`.
-
-_(Older releases archived in `docs/releases/`. This file is kept short per project convention.)_

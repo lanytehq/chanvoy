@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chanvoy-cli",
  "chanvoy-core",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy-cli"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chanvoy-core",
  "chanvoy-daemon",
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "dirs",
  "futures-util",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy-daemon"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chanvoy-core",
  "chanvoy-ipc",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy-ipc"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chanvoy-core",
  "ipcprims",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "chanvoy-mcp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chanvoy-core",
  "chanvoy-daemon",
