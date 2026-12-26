@@ -197,55 +197,6 @@ fn observe_once(_: ProcessId) -> Result<RuntimeProcess, RuntimeError> {
     Err(RuntimeError::Unavailable("native process platform"))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn linux_birth_checks_pid_and_preserves_parenthesized_command() {
-        let pid = ProcessId::new(42).unwrap();
-        let tail = [vec!["S"], vec!["0"; 18], vec!["123456"]]
-            .concat()
-            .join(" ");
-        assert_eq!(
-            linux_birth(&format!("42 (a ) tricky (command)) {tail}"), pid).unwrap(),
-            123456
-        );
-        assert!(linux_birth(&format!("43 (a) {tail}"), pid).is_err());
-        assert!(linux_birth("42 (short) S 0", pid).is_err());
-        assert!(linux_birth("42 missing parentheses", pid).is_err());
-    }
-
-    #[test]
-    fn linux_uid_requires_one_complete_row_and_uses_effective_identity() {
-        assert_eq!(
-            linux_effective_uid("Name:\ttest\nUid:\t10 20 30 40\n").unwrap(),
-            20
-        );
-        for bad in [
-            "",
-            "Uid: 10 20",
-            "Uid: 10 20 x 40",
-            "Uid: 1 2 3 4\nUid: 1 2 3 4",
-        ] {
-            assert!(linux_effective_uid(bad).is_err());
-        }
-    }
-
-    #[test]
-    #[ignore = "native process inspection must be permitted"]
-    fn current_process_identity_round_trips() {
-        let process = RuntimeProcess::observe_current().unwrap();
-        assert_eq!(process.pid.get(), std::process::id());
-        assert_eq!(process.uid, unsafe { libc::geteuid() });
-        process.revalidate().unwrap();
-        let mut wrong = process.clone();
-        wrong.executable =
-            PathBytes::from_path(std::path::Path::new("/not-the-current-executable")).unwrap();
-        assert!(wrong.revalidate().is_err());
-    }
-}
-
 /// Stage-one identity for discovery relevance only. It cannot authorize a
 /// runtime candidate, retirement, or listener exclusion without full binding.
 #[derive(Clone, PartialEq, Eq)]
@@ -354,4 +305,53 @@ fn relevance_once(pid: ProcessId) -> Result<RelevanceIdentity, RuntimeError> {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn relevance_once(_: ProcessId) -> Result<RelevanceIdentity, RuntimeError> {
     Err(RuntimeError::Unavailable("native relevance platform"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_birth_checks_pid_and_preserves_parenthesized_command() {
+        let pid = ProcessId::new(42).unwrap();
+        let tail = [vec!["S"], vec!["0"; 18], vec!["123456"]]
+            .concat()
+            .join(" ");
+        assert_eq!(
+            linux_birth(&format!("42 (a ) tricky (command)) {tail}"), pid).unwrap(),
+            123456
+        );
+        assert!(linux_birth(&format!("43 (a) {tail}"), pid).is_err());
+        assert!(linux_birth("42 (short) S 0", pid).is_err());
+        assert!(linux_birth("42 missing parentheses", pid).is_err());
+    }
+
+    #[test]
+    fn linux_uid_requires_one_complete_row_and_uses_effective_identity() {
+        assert_eq!(
+            linux_effective_uid("Name:\ttest\nUid:\t10 20 30 40\n").unwrap(),
+            20
+        );
+        for bad in [
+            "",
+            "Uid: 10 20",
+            "Uid: 10 20 x 40",
+            "Uid: 1 2 3 4\nUid: 1 2 3 4",
+        ] {
+            assert!(linux_effective_uid(bad).is_err());
+        }
+    }
+
+    #[test]
+    #[ignore = "native process inspection must be permitted"]
+    fn current_process_identity_round_trips() {
+        let process = RuntimeProcess::observe_current().unwrap();
+        assert_eq!(process.pid.get(), std::process::id());
+        assert_eq!(process.uid, unsafe { libc::geteuid() });
+        process.revalidate().unwrap();
+        let mut wrong = process.clone();
+        wrong.executable =
+            PathBytes::from_path(std::path::Path::new("/not-the-current-executable")).unwrap();
+        assert!(wrong.revalidate().is_err());
+    }
 }

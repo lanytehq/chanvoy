@@ -1062,7 +1062,7 @@ mod cancellation_future_tests {
     #[test]
     fn any_member_cancel_completes_without_a_runtime_or_spawned_task() {
         let tokens: Vec<_> = (0..3).map(|_| CancellationToken::new()).collect();
-        let mut wait = Box::pin(wait_any_cancel(&tokens));
+        let mut wait = std::pin::pin!(wait_any_cancel(&tokens));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(matches!(wait.as_mut().poll(&mut cx), Poll::Pending));
         tokens[1].cancel();
@@ -1086,13 +1086,15 @@ mod cancellation_future_tests {
         let count = Arc::new(Count(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&count));
         let mut cx = Context::from_waker(&waker);
-        let mut empty = Box::pin(wait_any_cancel(&[]));
-        assert!(empty.as_mut().poll(&mut cx).is_pending());
-        drop(empty);
+        {
+            let mut empty = std::pin::pin!(wait_any_cancel(&[]));
+            assert!(empty.as_mut().poll(&mut cx).is_pending());
+        }
         let tokens = vec![CancellationToken::new(), CancellationToken::new()];
-        let mut wait = Box::pin(wait_any_cancel(&tokens));
-        assert!(wait.as_mut().poll(&mut cx).is_pending());
-        drop(wait);
+        {
+            let mut wait = std::pin::pin!(wait_any_cancel(&tokens));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+        }
         for token in &tokens {
             token.cancel();
         }
