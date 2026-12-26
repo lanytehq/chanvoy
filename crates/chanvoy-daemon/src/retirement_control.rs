@@ -117,7 +117,7 @@ impl<P: Publication> RetirementControl<P> {
 
     /// Native recheck must independently revalidate the current child/config,
     /// process/peer/socket and lease binding. A decoded request is not that proof.
-    /// There is no production caller until native C implements this boundary.
+    /// The daemon supplies this callback in `NativeRuntime::attempt`.
     pub(crate) fn attempt(
         &self,
         request: &ControlDocument,

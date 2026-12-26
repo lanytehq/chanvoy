@@ -14,7 +14,8 @@ instance, full process claim, observed revision, and complete generation must
 match the anchored publisher. A required native recheck callback runs before any
 closure or write. Native lifecycle integration must implement that callback from
 independent current evidence; a decoded request or record is not such evidence.
-There is currently no production caller.
+The daemon calls the coordinator from `NativeRuntime::attempt` in
+`crates/chanvoy-daemon/src/native_runtime.rs`.
 
 For `begin`, the existing shared arena atomically decides Busy or closes empty
 Running admission. The Busy result retains the decision's snapshot. Publication

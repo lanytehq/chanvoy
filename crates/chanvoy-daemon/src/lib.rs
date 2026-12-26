@@ -519,7 +519,7 @@ async fn start_inner(
             let writer = build_reduce_writer(&profile, policy).await?;
             info!(
                 profile = %writer.profile_name,
-                "PER-035 reduction policy active: outside-team writes reduce to family identity"
+                "Identity reduction policy active: outside-team writes reduce to family identity"
             );
             Some(writer)
         }

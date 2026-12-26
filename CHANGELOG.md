@@ -5,6 +5,38 @@ All notable changes to chanvoy are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.5] - 2026-12-26
+
+### Changed
+
+- Stored profiles require an explicit `team_name`. Run `chanvoy profile validate --all`
+  with the new CLI to identify files that need attention before upgrading.
+- Updated dependencies including sysprims 0.7.0 and rsfulmen 0.3.1.
+  Switched date handling from chrono to time and updated Goneat to 0.6.12.
+
+### Added
+
+- Profile validation, per-file diagnostics and suggestions for profile names
+  matching a bot username. Suggestions never switch accounts automatically.
+- Explicit `daemon recover-orphan` to quarantine a verified abandoned legacy
+  socket without sending a signal. See the [recovery guide](docs/guides/runtime-recovery.md).
+
+### Fixed
+
+- Invalid profile files no longer block unrelated profiles. Failed profile
+  selection during a wait exits 2.
+- Inbox waits check history after reconnects and account for queued direct
+  messages before moving the cursor. Transient peer lookup failures,
+  queue overflow and persistent observation loss allow retry.
+- Monitored waits keep history checks on schedule during reconnects.
+  Anchored channel waits exclude older thread roots returned as context
+  when the provider supplies a page order.
+- Explicit restart retries a timed-out parent identity check once when
+  the remaining preflight budget permits. Authentication refusals and
+  identity mismatches remain terminal.
+- Isolated advisory data from source SBOM generation, restored offline
+  schema checks and fixed signing subkey verification with Debian mawk.
+
 ## [0.3.4] - 2026-11-08
 
 ### Native daemon lifecycle, retirement, and restart
@@ -443,7 +475,7 @@ Shipped in the 0.3.2 binaries; documented here.
   observation to exhaustion inside the deadman. Filters refuse empty values and
   oversize/invalid patterns before the wait arms. The daemon method
   `wait_channel_v2` is the capability gate (cycle the daemon after install).
-- **Install ↔ daemon cycle honesty (PER-038A).** Shared-host `make install`
+- **Install ↔ daemon cycle honesty.** Shared-host `make install`
   restarts only **ownable** daemons. Ownership is daemon-reported:
   `chanvoy daemon ownable --profile` (start-preflight whoami matches live
   `status.mattermost_username`) — not ambient env vs TOML bot string equality
@@ -665,17 +697,15 @@ Shipped in the 0.3.2 binaries; documented here.
   request-side regression that reads the recorded query and pins the
   millisecond boundary to the moment of the call. No behavior change.
 
-- **CLI `--help` cleanup.** Stripped internal brief-ID references
-  (e.g., "PER-023 primitive 1," "PER-019 γ hybrid resolver,"
-  "PER-008B") from clap doc-comments and from the bare-`--limit`
+- **CLI `--help` cleanup.** Removed internal identifiers
+  from clap doc-comments and from the bare-`--limit`
   rejection diagnostic. Public `chanvoy --help` and per-subcommand
   `--help` now use feature-named terminology that maps directly to
   the user-facing docs (e.g., "the pinned-posts read," "the
   cross-team channel resolver," "the attention-state inspection
   commands"). Source-only `//` comments retain brief references
   where they help maintainers; only output-facing strings were in
-  scope. Closes the follow-on flagged in PER-026's out-of-scope
-  carve-out. No behavior change, no CLI surface change, no API
+  scope. No behavior change, no CLI surface change, no API
   change.
 - **Public-readiness pass.** README opens with a standard badge row
   (CI / license / MSRV / version) above the lead paragraph. New
@@ -711,14 +741,10 @@ changes outside `Cargo.toml` files.
 
 ### Release highlights
 
-The session-start ergonomics push. v0.2.1 bundles **PER-023**
-(session-start primitives — pinned, bootstrap, time-unit suffixes,
-read-and-ack), **PER-024** (conversation-shape — threaded replies +
-emoji reactions), **PER-025** (discovery — channel-scoped search +
-traffic-aware channels listing), the cross-team-aware
-`channel create --team` admin-verb, and one v0.2.1-blocker bugfix
-(the canonical MM `pinned` endpoint). PER-026 ships the major
-onboarding doc surface expansion alongside.
+v0.2.1 adds pinned posts, bootstrap, time-unit suffixes, read-and-ack,
+threaded replies, emoji reactions, channel-scoped search, traffic-aware
+channel listing and `channel create --team`. It also corrects the Mattermost
+`pinned` endpoint and expands onboarding documentation.
 
 Net operator impact:
 
@@ -796,7 +822,7 @@ Net operator impact:
   documentation surface (which is large enough to warrant explicit
   CC0 dedication).
 
-### Added — PER-023 (session-start ergonomics)
+### Added — Session-start ergonomics
 
 - **`chanvoy pinned <channel>`** — fetch the channel's pinned
   posts via MM `GET /api/v4/channels/{id}/pinned`. Pure read; no
@@ -809,7 +835,7 @@ Net operator impact:
 - **`chanvoy read --limit N`** general flag — composes with any
   read mode (`--since`, `--after`, `--since-last-mine`,
   `--since-bootstrap`). Hard cap on the existing read-mode result
-  set; PER-023 explicitly does NOT add full-window pagination
+  set; this version does not add full-window pagination
   semantics. Bare `read --limit N` (no read-mode flag) is rejected
   with a diagnostic suggesting `--since-bootstrap --limit N`.
 - **Time-unit suffix parsing** on `read --since`,
@@ -823,7 +849,7 @@ Net operator impact:
   the channel's current latest post id without surfacing content.
   No-op success on empty channels.
 
-### Added — PER-024 (conversation shape)
+### Added — Conversation shape
 
 - **`chanvoy post --reply-to <post_id>`** — threaded replies via
   MM `root_id`. Validation order: resolve channel → verify parent
@@ -841,7 +867,7 @@ Net operator impact:
   form (`:+1:`) accepted with stripping; canonical bare names
   (`+1`, `eyes`, `heavy_check_mark`) preferred.
 
-### Added — PER-025 (discovery)
+### Added — Discovery
 
 - **`chanvoy search <channel> <query>`** — channel-scoped search
   via MM `POST /api/v4/teams/{id}/posts/search`. Channel
@@ -854,7 +880,7 @@ Net operator impact:
 - **`chanvoy channels` enriched output** — adds `last_active`
   column to default human render (relative time / `—` for
   missing-activity). New `--sort active` flag sorts within each
-  PER-019 team group (preserves grouping; does NOT flatten
+  team group (preserves grouping; does NOT flatten
   globally). Default `channels --json` adds `last_post_at` as i64
   Unix epoch ms; missing-activity is **required** to be
   `last_post_at: null` (deterministic shape; never absent).
@@ -873,7 +899,7 @@ Net operator impact:
 
 ### Fixed
 
-- **`chanvoy pinned` endpoint URL.** PER-023 originally shipped
+- **`chanvoy pinned` endpoint URL.** The original implementation shipped
   with `/channels/{id}/pinned_posts`; the canonical Mattermost v4
   endpoint is `/channels/{id}/pinned` (no `_posts` suffix). Live
   request returned 404 with MM's "missing team_id or user_id?"
@@ -886,7 +912,7 @@ Net operator impact:
 
 ### Documentation
 
-- **Onboarding doc surface expansion (PER-026).** Major rewrite of
+- **Onboarding doc surface expansion.** Major rewrite of
   the user-facing docs: new `README.md` reflecting current state
   (M1+M2+M3 shipped, cross-team resolution, sandbox-aware startup,
   full v0.2.1 surface) with a categorized command index pointing at
@@ -924,9 +950,7 @@ Net operator impact:
   merged docs, v0.2.1 is the released version and the doc-and-code-
   ship-together convention applies.
 - **Internal brief-ID leakage scrubbed from user-facing prose.**
-  References to internal brief identifiers (PER-008B, PER-019 γ
-  hybrid, PER-023/024/025 primitive numbers, etc.) replaced with
-  feature-named anchors in `README.md`,
+  Replaced internal identifiers with feature-named anchors in `README.md`,
   `docs/operator-guide.md`, and `docs/migration-runbook.md`.
   Incidental brief mentions inside existing sections (e.g.,
   context for an example) acceptable but not the primary anchor
@@ -974,19 +998,16 @@ Out-of-scope follow-ups (deferred to v0.2.2 or later):
   `rustls-pemfile` transitive dep (RUSTSEC-2025-0134, currently
   ignored in `deny.toml`).
 - Cross-channel / team-wide search shape (`chanvoy search
-  <query> --team <slug>` without channel arg) — deferred from
-  PER-025 v1 per cross-reviewer alignment.
+  <query> --team <slug>` without channel arg) — deferred.
 - `read --json` reaction metadata + human-mode reaction summary
-  on `chanvoy read` — deferred from PER-024 v1.
+  on `chanvoy read` — deferred.
 
 ## [0.2.0] - 2026-05-02
 
 ### Release highlights
 
-The local-mode polish push is functionally complete. v0.2.0 bundles
-**PER-014** (sandbox-aware daemon startup), **PER-019** (cross-team
-channel resolution), and **PER-015 Phase 1** (diagnostic harness for
-the daemon-startup / namespace-drift failure family).
+v0.2.0 bundles sandbox-aware daemon startup, cross-team channel
+resolution and a diagnostic harness for startup and namespace drift.
 
 Net operator impact:
 - `chanvoy auto-setup` now works end-to-end under sandbox restrictions
@@ -999,13 +1020,11 @@ Net operator impact:
   `--team <slug>` overrides are available; ambiguity refuses with
   clear disambiguation guidance.
 - Cursor isolation: same-named channels on different teams maintain
-  independent state. Pre-PER-019 records migrate automatically;
+  independent state. Older records migrate automatically;
   ambiguous historical names quarantine rather than silently bind.
 - Diagnostic harness `scripts/per015-diag.sh` ships as a forensic
   tool for any future regression in the daemon-startup family.
-- PER-015 itself was investigated and **scope-collapsed to done** —
-  no Phase 2 implementation needed; the post-PER-014/PER-019
-  baseline resolves the originally-observed failure.
+- The startup and resolution changes resolved the reported failure.
 
 No breaking CLI surface change vs 0.1.x. Profile/state files from
 0.1.x load forward via `#[serde(default)]` migration. New public
@@ -1020,7 +1039,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
 
 ### Added
 
-- **PER-015 Phase 1 review fixes (devrev PR #18, 2026-05-01).** Four
+- **Diagnostic harness review fixes (PR #18, 2026-05-01).** Four
   follow-on fixes from devrev's review of the harness:
   - Fresh-spawn mode now re-runs every probe (status / paths / pid /
     binary / ps) after `auto-setup` so the verdict reflects the
@@ -1030,7 +1049,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
     that takes a section label so the same code drives observe-mode
     and both pre/post-spawn passes in fresh-spawn mode.
   - Process-detail capture now includes `sess` (session id) so
-    reviewers can verify the PER-008D `setsid` contract held in the
+    reviewers can verify the `setsid` contract held in the
     observed environment (a daemon whose SESS == PID is its own
     session leader; SESS != PID indicates the new-session step
     didn't take effect).
@@ -1053,7 +1072,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
     auto-setup fell through to `insufficient_visibility` — exactly
     the failure shape the binding diagnostic needs to surface
     cleanly.
-- **PER-015 Phase 1: `scripts/per015-diag.sh` diagnostic harness.** Investigation
+- **`scripts/per015-diag.sh` diagnostic harness.** Investigation
   tool for the "auto-setup succeeds but later `chanvoy read` fails with
   `Daemon(NotRunning)`" failure mode. Captures runtime-dir / profile /
   socket / pid-liveness / process-table / binary-identity state at one
@@ -1069,7 +1088,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   reusable fingerprint). Investigation-tool only; no chanvoy CLI
   surface change, no version bump, no rust code touched.
 
-- **PER-019 attention list human renderer (devrev PR #17 follow-up,
+- **Cross-team attention list human renderer (PR #17 follow-up,
   2026-04-30).** The JSON-side fix at `3156a0a` added `quarantined`
   to `AttentionListResult`, but `render_attention_list_text` ignored
   it — operators using the default text mode for `chanvoy attention
@@ -1078,7 +1097,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   section with `LEGACY_NAME / AMBIGUOUS_TEAMS / QUARANTINED_AT`
   columns plus a hint at the `--team` / `<team>/<channel>`
   disambiguation syntax.
-- **PER-019 review fixes (devrev PR #17, 2026-04-28).** Four behavior-
+- **Cross-team resolution review fixes (PR #17, 2026-04-28).** Four behavior-
   coverage gaps closed:
   - `chanvoy check --team` and `chanvoy wait --team` now thread the
     operator's override through to channel resolution. Previously the
@@ -1103,7 +1122,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
     (`inbound_event_wakes_wait`) with a regression test that fires
     two events sharing the same name but different ids and verifies
     only the matching id wakes the wait.
-- **PER-019 review fixes (entarch + secrev PR #17, 2026-04-29).**
+- **Cross-team resolution review fixes (PR #17, 2026-04-29).**
   Three follow-on gaps from the qualified-key migration's
   propagation:
   - `compute_seed_outcomes` skip-check now honors qualified keys.
@@ -1130,11 +1149,11 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   Plus one new regression test
   (`compute_seed_outcomes_skips_qualified_key_after_per019_migration`)
   that fails on the pre-fix bare-name comparison.
-- **PER-019 attention-surface contract restoration (secrev PR #17,
+- **Cross-team attention-surface contract restoration (PR #17,
   2026-04-29).** My earlier fix routed `attention show` through
   `qualified_attention_key`, which calls `resolve_channel` and so
-  makes a Mattermost API call. That violated the PER-008B
-  strict-read-only contract on the `attention` prefix (no network
+  makes a Mattermost API call. That violated the read-only
+  contract on the `attention` prefix (no network
   calls allowed; status surface stays available during outages).
   Restored the contract: `attention show` now uses a new pure-string
   helper `local_attention_key` whose heuristic mirrors
@@ -1149,7 +1168,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
 
 ### Added
 
-- **PER-019: cross-team channel resolution.** `chanvoy post / read /
+- **Cross-team channel resolution.** `chanvoy post / read /
   check / notifications / wait / attention show` resolve channel names
   across every team the bot is a member of, not just the profile's
   primary team. Previously a channel on a non-primary team would
@@ -1171,7 +1190,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   rerunning `auto-setup`).
 - **Cursor isolation across teams**: `AttentionState` is now keyed by
   qualified `<team>/<channel>` pair so same-named channels on different
-  teams maintain independent cursors. Pre-PER-019 records migrate at
+  teams maintain independent cursors. Older records migrate at
   daemon `start()`; ambiguous historical names are quarantined rather
   than silently bound to a single team (per devrev's pin).
 - Operator-guide §"Cross-Team Channel Resolution" — documents the
@@ -1185,7 +1204,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   `team: Option<&str>` parameter. Internal — daemon handlers thread
   the operator's `--team` flag through.
 - `ChannelCursorState` gains `channel_id`, `team_id`, `team_name`,
-  `channel_name` denormalized metadata fields. Pre-PER-019 records
+  `channel_name` denormalized metadata fields. Older records
   remain readable via `#[serde(default)]`.
 - `latest_authored_post_id` now resolves the channel via the cross-team
   resolver before searching, so `read --since-last-mine` against a
@@ -1199,7 +1218,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
 
 ### Added
 
-- **PER-014 review fixes (devrev + entarch PR #16, 2026-04-27/28).**
+- **Daemon startup review fixes (PR #16, 2026-04-27/28).**
   Drift gate now refuses `subscribe` RPCs and suppresses event
   forwarding to existing subscribers when the identity-drift bit is
   set — closes the gap where network-sourced WebSocket events could
@@ -1221,8 +1240,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   restrictions where REST is stalled rather than denied, the
   Mattermost-probing `daemon_status` could exceed the post-spawn ping
   timeout and cause `auto-setup` to report `Daemon(NotRunning)` even
-  though the socket was bound — exactly the failure mode PER-014 is
-  trying to eliminate. The operator-facing `chanvoy daemon status` keeps
+  though the socket was bound. The operator-facing `chanvoy daemon status` keeps
   the network probe. **Pre-spawn check uses a separate network-aware
   helper** (`ping_full` → `daemon_status`) so a bound-but-unhealthy
   existing daemon (rotated token, identity drift) gets stopped and
@@ -1230,7 +1248,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   the previous stale-daemon-respawn semantics that local-only ping
   alone would have masked.
 
-- **PER-014: sandbox-aware daemon startup via pre-detach identity bootstrap.**
+- **Sandbox-aware daemon startup via pre-detach identity bootstrap.**
   `chanvoy auto-setup` now succeeds in sandboxed agent contexts (Codex,
   macOS sandboxd, Docker without `--network`, OSS sandbox setups) without
   manual operator intervention beyond the one-time network-approval
@@ -1241,7 +1259,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   env var for anti-replay. The daemon validates freshness (60s),
   profile fingerprint (SHA-256 over canonical non-secret fields), nonce
   match, and username match before binding the UDS — no network call
-  pre-bind. WS first-connect failures are absorbed by PER-010's existing
+  pre-bind. WS first-connect failures are absorbed by the existing
   reconnect path.
 - **Drift floor (`daemon_status.mattermost_identity_drift`).** Bind-first /
   probe-after / surface-in-status: a one-shot post-bind `whoami()` probe
@@ -1274,7 +1292,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   manual `profile create-from-env` + `daemon start` retained as a
   debugging/custom-scenario fallback.
 - Operator-guide: dedicated "Profile Resolution" section reflecting the
-  post-PER-012 6-step contract, with a stale-marker recovery instruction
+  six-step contract, with a stale-marker recovery instruction
   for the `ActiveProfileNotFound` case.
 - Operator-guide: new "Profile and Team Naming Convention" section
   documenting `<role>-<scope>` and `org-<scope>` as the portability contract.
@@ -1283,7 +1301,7 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
   clarification on the default config root.
 - Operator-guide: new "Sandboxed Agent Contexts" section documenting the
   foreground `daemon serve` workaround for environments where `daemon start`
-  cannot bootstrap (PER-014 tracks the underlying design fix).
+  cannot bootstrap.
 - Operator-guide: documentation for `CHANVOY_CONFIG_DIR` and
   `CHANVOY_RUNTIME_DIR` env overrides, with a concrete worked example.
 - `Makefile`: `version-patch`, `version-minor`, `version-major`, `version-set`,
@@ -1335,11 +1353,11 @@ To upgrade: `make install`, then `chanvoy daemon stop` and
 Initial chanvoy release. Local Mattermost control-plane client for Lanyte
 agent sessions: Rust daemon over UDS, CLI + MCP surfaces, named profiles,
 WebSocket push events, attention/cursor primitives, daemon detachment for
-session-survival, hash-chained reconnect-health surface. Pre-this-changelog
-shipping history is captured in git log and the per-task briefs under
-`lanyte-productbook-internal/content/projmgmt/peers/`.
+session-survival, hash-chained reconnect-health surface. Earlier changes are recorded in the Git history.
 
-[Unreleased]: https://github.com/lanytehq/chanvoy/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/lanytehq/chanvoy/compare/v0.3.5...HEAD
+[0.3.5]: https://github.com/lanytehq/chanvoy/compare/v0.3.4...v0.3.5
+[0.3.4]: https://github.com/lanytehq/chanvoy/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/lanytehq/chanvoy/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/lanytehq/chanvoy/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/lanytehq/chanvoy/compare/v0.3.0...v0.3.1

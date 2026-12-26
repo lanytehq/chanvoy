@@ -1909,7 +1909,7 @@ pub enum CoreError {
     /// distinguish from the legacy path. Per agent-bravo-devrev's PR #16
     /// finding (2026-04-27).
     #[error(
-        "PER-014 bootstrap handoff failed for profile {profile}: \
+        "Daemon bootstrap handoff failed for profile {profile}: \
          {nonce_env} is set but {path:?} is missing. \
          Likely runtime-dir drift between auto-setup and daemon, \
          sandbox temp-dir cleanup, or a consume race. \

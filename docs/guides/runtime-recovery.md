@@ -118,12 +118,23 @@ Changing a CLI binary does not upgrade an already-running daemon. Plan migration
 per profile, including long-lived and temporarily unreachable seats. An install
 or a version match is not evidence of a completed restart.
 
-## Recover an orphaned legacy socket
+## Linux daemon still running after executable replacement
 
-After a Linux binary upgrade, a daemon may still be running the old executable.
-A `process-executable: deleted` refusal means the CLI could not verify that
-process. Keep the socket in place while the process is live. Before upgrading,
-finish active waits and stop the old daemon while its binary is still installed.
+A stop or restart refusal that reports `process-executable: deleted` means
+the CLI could not verify the live process after its executable was replaced.
+Finish active waits and preserve the last confirmed cursors. Pause launchers
+for that profile and keep the socket in place.
+
+From the native host, an authorized operator can use the
+[manual recovery steps](#legacy-or-otherwise-unconfirmed-recovery) to
+independently identify the original process and terminate it with the
+operating system's process controls. Verify the account, process start time,
+arguments, and the socket's listener before acting. If any of those checks
+are inconclusive, leave the process and its runtime files in place. After
+stopping it, confirm whole-process exit and that no listener remains before
+handling any leftover socket.
+
+## Recover an orphaned legacy socket
 
 If the old process has **already exited**, its PID file is missing, and a
 leftover socket blocks startup, pause all launchers for that profile. Use
@@ -140,7 +151,12 @@ directory under a unique `.chanvoy-orphan-*` name. Then run
 ```sh
 chanvoy --profile <name> daemon start
 chanvoy --profile <name> daemon status
+chanvoy --profile <name> doctor
 ```
+
+Do not treat the start receipt or status alone as proof that the replacement
+can observe messages. Confirm the CLI/daemon generation match and observation
+readiness in `doctor`, then resume waits from their saved cursors.
 
 Recovery requires an owned private socket and directory, no current or
 legacy PID file, no pending bootstrap, no managed record, and exclusive

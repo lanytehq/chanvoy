@@ -226,8 +226,7 @@ enum CommandSet {
     #[command(subcommand)]
     Attention(AttentionCommand),
     /// Print the installed binary version (semver). Use `--extended` for
-    /// CLI host identity and, when a daemon is reachable, the daemon pin
-    /// (PER-038A dual identity for dirty dogfood after install).
+    /// CLI host identity and, when a daemon is reachable, the daemon pin.
     Version(VersionArgs),
     /// Read-visibility self-diagnostic: identity, dual pin, server-time
     /// clock skew, and optional channel access. Cursor-neutral — never
@@ -318,7 +317,7 @@ struct AutoSetupArgs {
     #[arg(long, hide = true)]
     #[allow(dead_code)]
     no_activate: bool,
-    /// PER-035: register an identity-reduction policy on this profile.
+    /// Register an identity-reduction policy on this profile.
     /// The value is the bare family profile name to reduce to. After
     /// bootstrap, channel-targeted writes whose resolved channel lives
     /// outside this profile's team post under the family identity
@@ -398,7 +397,7 @@ enum ProfileCommand {
     Active,
     Create(ProfileCreateArgs),
     CreateFromEnv(ProfileCreateFromEnvArgs),
-    /// PER-035 diagnostic: report a profile's identity + reduction
+    /// Report a profile's identity + reduction
     /// policy. Read-only; operates on profile storage directly (no
     /// daemon, no resolver) so it works for a freshly-provisioned
     /// stream profile before its daemon is up.
@@ -621,7 +620,7 @@ struct PostArgs {
     /// or pass `-` to read the body from stdin. Exactly one source must
     /// be supplied (positional / `--message-file` / `-`).
     message: Option<String>,
-    /// PER-036: read the message body from this file instead of the
+    /// Read the message body from this file instead of the
     /// positional argument. Mutually exclusive with a positional
     /// message and with `-` (stdin). Body is posted verbatim
     /// (trailing newline preserved).
@@ -740,7 +739,7 @@ struct DmSendArgs {
     /// Message body. Optional: omit and use `--message-file <path>`, or
     /// pass `-` to read from stdin. Exactly one source must be supplied.
     message: Option<String>,
-    /// PER-036: read the message body from this file. Mutually
+    /// Read the message body from this file. Mutually
     /// exclusive with a positional message and `-` (stdin).
     #[arg(long, value_name = "PATH")]
     message_file: Option<PathBuf>,
@@ -759,7 +758,7 @@ struct NotifyArgs {
     /// Message body. Optional: omit and use `--message-file <path>`, or
     /// pass `-` to read from stdin. Exactly one source must be supplied.
     message: Option<String>,
-    /// PER-036: read the message body from this file. Mutually
+    /// Read the message body from this file. Mutually
     /// exclusive with a positional message and `-` (stdin).
     #[arg(long, value_name = "PATH")]
     message_file: Option<PathBuf>,
