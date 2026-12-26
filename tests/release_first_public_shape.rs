@@ -37,7 +37,7 @@ fn current_release_dates_are_valid_and_consistent() {
 
 #[test]
 fn release_date_validation_rejects_missing_duplicate_invalid_and_mixed_dates() {
-    for date in ["2026-12-23", "2026-12-24"] {
+    for date in ["2026-12-23", "2026-12-26"] {
         assert!(consistent_release_date(
             &format!("## [0.3.5] - {date}"),
             &format!("## v0.3.5 - {date}"),
@@ -45,18 +45,18 @@ fn release_date_validation_rejects_missing_duplicate_invalid_and_mixed_dates() {
         ));
     }
     let valid = [
-        "## [0.3.5] - 2026-12-24",
-        "## v0.3.5 - 2026-12-24",
-        "**Release Date**: 2026-12-24",
+        "## [0.3.5] - 2026-12-26",
+        "## v0.3.5 - 2026-12-26",
+        "**Release Date**: 2026-12-26",
     ];
     for index in 0..3 {
         for replacement in [
             String::new(),
             format!("{}\n{}", valid[index], valid[index]),
-            valid[index].replace("2026-12-24", "2026-02-30"),
-            valid[index].replace("2026-12-24", "2026-1-1"),
-            valid[index].replace("2026-12-24", "unreleased"),
-            valid[index].replace("2026-12-24", "2026-12-23"),
+            valid[index].replace("2026-12-26", "2026-02-30"),
+            valid[index].replace("2026-12-26", "2026-1-1"),
+            valid[index].replace("2026-12-26", "unreleased"),
+            valid[index].replace("2026-12-26", "2026-12-23"),
         ] {
             let mut documents = valid.map(str::to_string);
             documents[index] = replacement;

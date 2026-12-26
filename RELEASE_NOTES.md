@@ -2,7 +2,7 @@
 
 **Content policy**: This file contains the most recent 3 releases (reverse chronological). Older releases are archived in `docs/releases/vX.Y.Z.md`.
 
-## v0.3.5 - 2026-12-24
+## v0.3.5 - 2026-12-26
 
 **Check existing profiles before upgrading.** Run `chanvoy profile validate --all`
 with the new CLI. Each profile now requires an explicit `team_name`. An
